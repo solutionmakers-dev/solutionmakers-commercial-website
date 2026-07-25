@@ -173,6 +173,21 @@ describe('GestureController — pinch (spec §5)', () => {
     expect(g.isPinching).toBe(false)
   })
 
+  it('reports the FINAL live pinch scale on release, not a collapsed 1 (T7 regression)', () => {
+    // endPinch fires from pointerUp, which deletes the lifting pointer's ptPos entry
+    // first — so recomputing the scale from ptPos there collapsed to the fallback 1 and
+    // pinch-out never committed the overview (>1.3). The last live onPinch scale must be
+    // reported instead.
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 180, y: 400, t: 0 })
+    g.pointerDown({ id: 2, x: 220, y: 400, t: 10 }) // initial spread 40px
+    g.pointerMove({ id: 2, x: 300, y: 400, t: 20 }) // spread 120px → scale 3.0
+    expect(h.onPinch.mock.calls.at(-1)![0]).toBeCloseTo(3.0, 2)
+    g.pointerUp({ id: 2, x: 300, y: 400, t: 30 }) // one finger lifts (ptPos entry cleared)
+    expect(h.onPinchEnd).toHaveBeenCalledTimes(1)
+    expect(h.onPinchEnd.mock.calls.at(-1)![0]).toBeCloseTo(3.0, 2) // NOT 1
+  })
+
   it('a second pointer down CANCELS an in-flight single-pointer drag (zero-velocity release)', () => {
     const { g, h } = make()
     g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })

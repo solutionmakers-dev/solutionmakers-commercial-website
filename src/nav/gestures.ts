@@ -107,6 +107,13 @@ export class GestureController {
   private secondId: number | null = null
   private pinchStartDist = 0
   private pinching = false
+  // Last live pinch scale (from onPinch). endPinch reports THIS, not a value recomputed
+  // from ptPos — pointerUp deletes the lifting pointer's ptPos entry before endPinch
+  // runs, so recomputing there always collapsed to the fallback 1 and pinch-out/-in
+  // never committed the overview on a real finger lift (only the long-press did). Bug
+  // found at the T7 E2E/recording pass; the incremental-touch E2E had masked it by
+  // accidentally tripping the long-press during the software renderer's input latency.
+  private lastPinchScale = 1
   private readonly ptPos = new Map<number, { x: number; y: number }>()
   // — Long two-finger press → overview (spec §7): a held pinch with no scale change —
   private pinchStartT = 0
@@ -334,6 +341,7 @@ export class GestureController {
     if (!a || !b) return
     this.pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y) || 1
     this.pinching = true
+    this.lastPinchScale = 1
     this.h.onPinchStart?.()
   }
 
@@ -342,15 +350,20 @@ export class GestureController {
     const b = this.secondId !== null && this.ptPos.get(this.secondId)
     if (!a || !b) return
     const scale = Math.hypot(a.x - b.x, a.y - b.y) / this.pinchStartDist
+    this.lastPinchScale = scale // the commit value endPinch reports (ptPos is gone by then)
     // Any real pinch (scale leaves the slop band) disarms the long-press.
     if (Math.abs(scale - 1) > NAV.longPressScaleSlop) this.pinchMoved = true
     this.h.onPinch?.(scale)
   }
 
   private endPinch(): void {
+    // Report the LAST LIVE scale: endPinch fires from pointerUp, which has already
+    // deleted the lifting pointer's ptPos entry, so recomputing from ptPos here always
+    // collapsed to 1 and pinch-out/-in never committed the overview (T7 bug). If both
+    // pointers are somehow still tracked, prefer the fresh geometry.
     const a = this.primary && this.ptPos.get(this.primary.id)
     const b = this.secondId !== null && this.ptPos.get(this.secondId)
-    const scale = a && b ? Math.hypot(a.x - b.x, a.y - b.y) / this.pinchStartDist : 1
+    const scale = a && b ? Math.hypot(a.x - b.x, a.y - b.y) / this.pinchStartDist : this.lastPinchScale
     // A long-press already toggled the overview — don't also fire the pinch-end.
     if (!this.longPressFired) this.h.onPinchEnd?.(scale)
     if (this.primary) this.release(this.primary.id)
