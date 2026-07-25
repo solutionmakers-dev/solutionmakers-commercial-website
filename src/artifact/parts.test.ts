@@ -1,5 +1,6 @@
 import { Box3, BufferGeometry, InstancedMesh, MeshStandardMaterial, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
+import { RENDER } from '../feel/constants'
 import {
   ARTIFACT_MESH_KEYS,
   baseScaleFor,
@@ -181,7 +182,9 @@ describe('geometries — 5 buffers, all bounded, authored at canonical 1.0u', ()
 })
 
 describe('instanced artifact — draw-call budget & instance slots (spec §11)', () => {
-  it('groups parts into exactly the 8 (geometry×family) meshes present', () => {
+  it('groups parts into the (geometry×family) meshes present, with the ink-drop split out', () => {
+    // The ink-drop node gets its own NODE-Cink mesh so it can carry Seal Crimson
+    // independently of the shared family-C accent (spec §2).
     expect(ARTIFACT_MESH_KEYS).toEqual([
       'VANE-A',
       'SPAR-B',
@@ -190,6 +193,7 @@ describe('instanced artifact — draw-call budget & instance slots (spec §11)',
       'RING-B',
       'RING-A',
       'NODE-A',
+      'NODE-Cink',
       'NODE-C',
     ])
   })
@@ -206,19 +210,62 @@ describe('instanced artifact — draw-call budget & instance slots (spec §11)',
 
   it('exposes exactly three PBR families with the spec §3 values', () => {
     const art = buildArtifact()
-    expect((art.materials.A as MeshStandardMaterial).metalness).toBe(1)
-    expect((art.materials.B as MeshStandardMaterial).metalness).toBe(0.9)
-    expect((art.materials.C as MeshStandardMaterial).emissiveIntensity).toBe(2.2)
-    expect((art.materials.C as MeshStandardMaterial).metalness).toBe(0)
+    // Family A is a LIST of the rendered per-kind clones (no dead handle) — every
+    // one is full metal; the shared B/C carry their spec metalness/emissive.
+    expect(art.materials.A.length).toBeGreaterThan(0)
+    art.materials.A.forEach((m) => expect(m.metalness).toBe(1))
+    expect(art.materials.B.metalness).toBe(0.9)
+    expect(art.materials.C.emissiveIntensity).toBe(2.2)
+    expect(art.materials.C.metalness).toBe(0)
+    expect(art.materials.Cink.emissiveIntensity).toBe(2.2)
     art.dispose()
   })
 
-  it('setAccent mutates the family-C emissive (materials mutated, not recreated)', () => {
+  it('renders through the family-A clones it exposes (materials.A is not a dead handle)', () => {
+    const art = buildArtifact()
+    // Every family-A InstancedMesh material is one of the exposed A materials, so a
+    // mutation through materials.A reaches a rendered part.
+    const aMeshMaterials = art.meshes
+      .filter((m) => m.name.endsWith('-A'))
+      .map((m) => m.material as MeshStandardMaterial)
+    expect(aMeshMaterials.length).toBeGreaterThan(0)
+    aMeshMaterials.forEach((m) => expect(art.materials.A).toContain(m))
+    // …and the exposed list carries the spec's subtle per-kind roughness variation.
+    const roughnesses = new Set(art.materials.A.map((m) => m.roughness))
+    expect(roughnesses.size).toBeGreaterThan(1)
+    art.materials.A.forEach((m) => {
+      expect(m.roughness).toBeGreaterThanOrEqual(0.28)
+      expect(m.roughness).toBeLessThanOrEqual(0.45)
+    })
+    art.dispose()
+  })
+
+  it('setAccent mutates the shared family-C emissive (materials mutated, not recreated)', () => {
     const art = buildArtifact()
     const before = art.materials.C.emissive.getHex()
     art.setAccent(0x46e3ff)
     expect(art.materials.C.emissive.getHex()).toBe(0x46e3ff)
     expect(art.materials.C.emissive.getHex()).not.toBe(before)
+    art.dispose()
+  })
+
+  it('setInkAccent mutates ONLY the ink-drop emissive (Seal Crimson path, independent of the shared C)', () => {
+    const art = buildArtifact()
+    art.setAccent(0x46e3ff) // form accent on the shared C nodes
+    art.setInkAccent(0xe8455a) // Seal Crimson on the ink-drop
+    expect(art.materials.Cink.emissive.getHex()).toBe(0xe8455a)
+    expect(art.materials.C.emissive.getHex()).toBe(0x46e3ff) // shared C untouched
+    art.dispose()
+  })
+
+  it('tags ONLY the emissive-seam (family C) meshes onto the bloom layer — metal never blooms', () => {
+    const art = buildArtifact()
+    expect(art.emissiveMeshes.map((m) => m.name).sort()).toEqual(['NODE-C', 'NODE-Cink'])
+    for (const m of art.meshes) {
+      const onBloomLayer = m.layers.isEnabled(RENDER.bloomLayer)
+      const isEmissive = m.name === 'NODE-C' || m.name === 'NODE-Cink'
+      expect(onBloomLayer, `${m.name} bloom-layer membership`).toBe(isEmissive)
+    }
     art.dispose()
   })
 

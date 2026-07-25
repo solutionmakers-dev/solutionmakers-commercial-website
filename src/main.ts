@@ -9,7 +9,7 @@
  */
 import './style.css'
 import { PerspectiveCamera, Scene } from 'three'
-import { RENDER } from './feel/constants'
+import { ACCENTS, RENDER } from './feel/constants'
 import { FORMS } from './content/content'
 import { buildArtifact } from './artifact/parts'
 import { layoutForForm } from './artifact/forms'
@@ -52,6 +52,9 @@ function boot(canvas: HTMLCanvasElement): void {
     const layout = layoutForForm(form.id)
     artifact.applyTransforms(layout.transforms)
     artifact.setAccent(form.accent)
+    // SIGNATURE (contact) carries Seal Crimson on the ink-drop; every other form's
+    // ink-drop follows the division accent (one saturated hue on screen — spec §2).
+    artifact.setInkAccent(form.id === 'contact' ? ACCENTS.sealCrimson : form.accent)
     env.setAccent(form.accent)
     artifact.root.rotation.y = layout.bestFaceYaw
   }

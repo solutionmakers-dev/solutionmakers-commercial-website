@@ -198,8 +198,22 @@ const NODES_C = NODES.slice(12, 16)
 // Placement helpers                                                  //
 // ------------------------------------------------------------------ //
 
+/**
+ * Sentinel position for an UNPLACED part. Every form must author all 70 parts
+ * explicitly (spec §2, binding); a part left here is a bug, not "at the origin".
+ * The value is far out of frame so an unauthored part trips the bounded-coords
+ * test AND the explicit-placement test (both in forms.test.ts) — the 70-part
+ * count can no longer pass vacuously via an origin pre-fill.
+ */
+export const UNPLACED_SENTINEL = 9.99
+
 function makeDefaults(): PartTransform[] {
-  return PARTS.map((p) => ({ p: [0, 0, 0] as Vec3, q: qId(), s: baseScaleFor(p) }))
+  return PARTS.map((p) => ({ p: [UNPLACED_SENTINEL, UNPLACED_SENTINEL, UNPLACED_SENTINEL] as Vec3, q: qId(), s: baseScaleFor(p) }))
+}
+
+/** True if a transform was never authored (still at the unplaced sentinel). */
+export function isUnplaced(t: PartTransform): boolean {
+  return t.p[0] === UNPLACED_SENTINEL && t.p[1] === UNPLACED_SENTINEL && t.p[2] === UNPLACED_SENTINEL
 }
 
 function place(T: PartTransform[], part: PartDef, p: Vec3, q: Quat, s?: Vec3): void {
@@ -257,6 +271,7 @@ function layoutCompass(): FormLayout {
   // Inner bearing rings (medium) — the gimbal detent races, slightly tilted.
   place(T, RINGS_M[0]!, [0, 0.0, 0], qEuler(58 * DEG, 0, -20 * DEG))
   place(T, RINGS_M[1]!, [0, 0.16, 0], qAxis(1, 0, 0, 90 * DEG)) // horizontal card ring
+  place(T, RINGS_M[2]!, [0, 0.0, 0], qEuler(-40 * DEG, 30 * DEG, 15 * DEG)) // third gimbal race (was unplaced)
 
   // Compass rose — 6 small vanes radiating flat at the crown.
   VANES_S.forEach((vane, k) => {
@@ -296,11 +311,14 @@ function layoutCompass(): FormLayout {
     )
   })
 
-  // Gimbal frame — vertical flanking spars + a horizontal axle.
-  strut(T, SPARS[0]!, [-0.2, -0.28, 0], [-0.2, 0.28, 0])
-  strut(T, SPARS[1]!, [0.2, -0.28, 0], [0.2, 0.28, 0])
+  // Gimbal axles through the pivot (the two tilted-ring pivot axes — spec-legible)
+  // + an A-frame stand rising from a spread base. The old vertical flanks + top/
+  // bottom rails closed into a flat rectangle that read as a picture frame (minor
+  // review finding); the angled legs read as an instrument stand instead.
   strut(T, SPARS[2]!, [-0.24, 0.0, 0], [0.24, 0.0, 0]) // gimbal axle X
   strut(T, SPARS[3]!, [0, 0.0, -0.22], [0, 0.0, 0.22]) // gimbal axle Z
+  strut(T, SPARS[0]!, [-0.18, -0.34, 0.12], [-0.05, 0.04, 0]) // stand leg (front-left)
+  strut(T, SPARS[1]!, [0.18, -0.34, 0.12], [0.05, 0.04, 0]) // stand leg (front-right)
   // Small collar rings on the shaft.
   place(T, RINGS_S[0]!, [0, 0.22, 0], qAxis(1, 0, 0, 90 * DEG))
   place(T, RINGS_S[1]!, [0, -0.22, 0], qAxis(1, 0, 0, 90 * DEG))
@@ -312,9 +330,9 @@ function layoutCompass(): FormLayout {
   place(T, NODES_A[4]!, [0, 0, 0.22], qId())
   place(T, NODES_A[5]!, [0, 0, -0.22], qId())
 
-  // Remaining struts + hubs tucked as gimbal detail near centre.
-  strut(T, SPARS[4]!, [-0.2, 0.28, 0], [0.2, 0.28, 0])
-  strut(T, SPARS[5]!, [-0.2, -0.28, 0], [0.2, -0.28, 0])
+  // Spread base feet of the stand (an open tripod base, not a closed rail).
+  strut(T, SPARS[4]!, [-0.18, -0.34, 0.12], [0.18, -0.34, 0.12]) // front foot rail
+  strut(T, SPARS[5]!, [-0.1, -0.34, -0.14], [0.1, -0.34, -0.14]) // rear foot rail
   const restSpars = SPARS.slice(6)
   restSpars.forEach((s, i) => strut(T, s, [0, 0.1 - i * 0.05, 0.14], [0.1, 0.1 - i * 0.05, -0.14]))
   const restRods = RODS.slice(2, 10)
@@ -468,6 +486,20 @@ function layoutCortex(): FormLayout {
     strut(T, rod, a, nodePos[best]!)
   })
 
+  // 12 spars as a SECOND-ORDER lattice — each links a shell node to its 2nd-
+  // nearest neighbour, adding shell-hugging cross-struts so the sphere reads as a
+  // built geodesic lattice (previously these 12 spars were unauthored and piled
+  // coincident at the origin as the central white tangle).
+  SPARS.forEach((spar, i) => {
+    const ai = i % NODES.length
+    const a = nodePos[ai]!
+    const ranked = nodePos
+      .map((nj, j) => ({ j, d: (a[0] - nj[0]) ** 2 + (a[1] - nj[1]) ** 2 + (a[2] - nj[2]) ** 2 }))
+      .filter((o) => o.j !== ai)
+      .sort((x, y) => x.d - y.d)
+    strut(T, spar, a, nodePos[ranked[1]!.j]!) // 2nd nearest (nearest already carries a rod)
+  })
+
   // 3 large vanes as outer skull-plates, tangent to the sphere.
   const plateDirs: Vec3[] = [
     [0, 0.9, 0.4],
@@ -543,9 +575,14 @@ function layoutTurbine(): FormLayout {
       qMul(qAxis(0, 0, 1, a + 90 * DEG + spiral), qAxis(1, 0, 0, 8 * DEG)),
       smul(baseScaleFor(vane), 0.95),
     )
-    // blade-root bearing + radial spoke
-    const node = NODES_A[1 + (k % 11)]
-    if (node) place(T, node, [Math.cos(a) * 0.08, Math.sin(a) * 0.08, 0.01], qId())
+  })
+
+  // Blade-root bearings — the 11 non-hub A-nodes on a distinct inner detent ring.
+  // Decoupled from the 12-blade loop so no node is written twice (the old
+  // `1 + (k % 11)` mapping placed node 55 for both k=0 and k=11).
+  NODES_A.slice(1).forEach((n, k) => {
+    const a = (k / 11) * Math.PI * 2
+    place(T, n, [Math.cos(a) * 0.08, Math.sin(a) * 0.08, 0.01], qId())
   })
 
   // Inner impeller row — 6 small vanes, tighter spiral.
@@ -593,6 +630,7 @@ function layoutTurbine(): FormLayout {
   })
 
   // Remaining rings as concentric shroud detail; emissive nodes as tip lights.
+  place(T, RINGS_L[1]!, [0, 0, -0.06], qId()) // rear concentric shroud ring (was unplaced)
   place(T, RINGS_M[1]!, [0, 0, -0.04], qId())
   place(T, RINGS_M[2]!, [0, 0, 0.03], qId())
   RINGS_S.forEach((ring, i) => place(T, ring, [0, 0, 0.02 + i * 0.005], qId()))
@@ -632,7 +670,10 @@ function layoutOrrery(): FormLayout {
     const p = fibSphere(i, 4, 0.035)
     place(T, n, p, qId(), smul(baseScaleFor(n), 1.15)) // glowing core
   })
-  const budVanes = [...VANES_L, ...VANES_S] // folded small in the bud
+  // Folded small in the bud: all large + all small vanes AND the 4 medium vanes
+  // NOT used by the consumer satellite (VANES_M[0],[1]) — previously VANES_M[2..5]
+  // were unauthored and jutted from the core as accidental wings.
+  const budVanes = [...VANES_L, VANES_M[2]!, VANES_M[3]!, VANES_M[4]!, VANES_M[5]!, ...VANES_S]
   budVanes.forEach((vane, i) => {
     const p = fibSphere(i, budVanes.length, 0.08)
     place(T, vane, p, qEuler(i * 0.6, i * 1.2, i * 0.8), smul(baseScaleFor(vane), 0.32))
@@ -640,10 +681,16 @@ function layoutOrrery(): FormLayout {
   place(T, RINGS_M[2]!, [0, 0, 0], qEuler(30 * DEG, 20 * DEG, 0))
   place(T, RINGS_S[1]!, [0, 0.05, 0], qAxis(1, 0, 0, 70 * DEG))
   place(T, RINGS_S[2]!, [0, -0.05, 0], qAxis(1, 0, 0, 110 * DEG))
-  // Bud struts (leftover spars) + leftover rods radiating short.
-  SPARS.slice(0, 5).forEach((s, i) => {
-    const a = (i / 5) * Math.PI * 2
+  // Bud struts — the 9 spars not used by the real-estate satellite (SPARS[9..11])
+  // radiate short from the core (SPARS[5..8] were previously unauthored).
+  SPARS.slice(0, 9).forEach((s, i) => {
+    const a = (i / 9) * Math.PI * 2
     strut(T, s, [0, 0, 0], [Math.cos(a) * 0.11, Math.sin(a) * 0.11, 0])
+  })
+  // Core axles — 3 short crossed pins through the bud (RODS[0..2] were unplaced).
+  ;[RODS[0]!, RODS[1]!, RODS[2]!].forEach((r, i) => {
+    const a = (i / 3) * Math.PI + 0.3
+    strut(T, r, [-Math.cos(a) * 0.05, -Math.sin(a) * 0.05, i % 2 ? 0.03 : -0.03], [Math.cos(a) * 0.05, Math.sin(a) * 0.05, i % 2 ? -0.03 : 0.03])
   })
   RODS.slice(6).forEach((r, i) => {
     const a = (i / Math.max(RODS.slice(6).length, 1)) * Math.PI * 2
@@ -782,6 +829,13 @@ function layoutSignature(): FormLayout {
     const s = sampleSPath(0.2 + i * 0.28)
     place(T, ring, [s.x, s.y, 0], qToDir(s.tx, s.ty, 0), smul(baseScaleFor(ring), 0.7))
   })
+  // Small nib-collar beads threaded onto the lower stroke (RINGS_S were
+  // previously unauthored → they piled at the origin as an accidental bullseye
+  // on the monogram centre). Kept flat so SIGNATURE stays a plate silhouette.
+  RINGS_S.forEach((ring, i) => {
+    const s = sampleSPath(0.62 + i * 0.15)
+    place(T, ring, [s.x, s.y, 0.004], qToDir(s.tx, s.ty, 0), smul(baseScaleFor(ring), 0.85))
+  })
 
   // Spar plinth nameplate below — a stacked bar block.
   const plinthY = -0.6
@@ -856,6 +910,13 @@ export const FORM_LAYOUTS: FormLayout[] = FORMS.map((f) => {
   const layout = BUILDERS[f.id]!()
   if (layout.transforms.length !== PART_COUNT) {
     throw new Error(`form ${f.id} produced ${layout.transforms.length} transforms, expected ${PART_COUNT}`)
+  }
+  // Every part must be authored explicitly (spec §2, binding) — no part may fall
+  // through to the unplaced sentinel. This makes the 70-part guarantee real, not
+  // vacuous (a coincident origin pre-fill would have satisfied a naive count).
+  const unplaced = layout.transforms.flatMap((t, id) => (isUnplaced(t) ? [id] : []))
+  if (unplaced.length) {
+    throw new Error(`form ${f.id} left parts unplaced (fell through to defaults): ${unplaced.join(', ')}`)
   }
   return layout
 })

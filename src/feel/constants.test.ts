@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ACCENTS, FEEL, QUALITY, RENDER, STUDIO } from './constants'
+import { ACCENTS, FEEL, MATERIALS, QUALITY, RENDER, STUDIO } from './constants'
 
 describe('FEEL constants (spec §5 table — binding values)', () => {
   // The exact design-panel values; drift here changes the machine's feel and
@@ -84,6 +84,39 @@ describe('RENDER constants (spec §3 post chain)', () => {
 
   it('holds the hard luminance floor at #0A0C0E', () => {
     expect(RENDER.luminanceFloorHex).toBe(0x0a0c0e)
+  })
+
+  it('reserves a bloom render layer so metal is excluded by construction (spec §3)', () => {
+    expect(RENDER.bloomLayer).toBeGreaterThanOrEqual(1) // layer 0 is the default scene layer
+  })
+})
+
+describe('MATERIALS constants (spec §3 — the 3 PBR families, single source of truth)', () => {
+  it('pins family A: full-metal satin at the spec base roughness + nominal envMap', () => {
+    expect(MATERIALS.familyA.baseHex).toBe(STUDIO.metalSatinAlloyHex)
+    expect(MATERIALS.familyA.metalness).toBe(1.0)
+    expect(MATERIALS.familyA.roughness).toBe(0.35)
+    expect(MATERIALS.familyA.envMapIntensity).toBe(1.0)
+  })
+
+  it('keeps every per-kind roughness inside the spec 0.28–0.45 window, with real variation', () => {
+    const vals = Object.values(MATERIALS.familyA.roughnessByKind)
+    for (const r of vals) {
+      expect(r).toBeGreaterThanOrEqual(0.28)
+      expect(r).toBeLessThanOrEqual(0.45)
+    }
+    expect(new Set(vals).size).toBeGreaterThan(1) // not all identical
+  })
+
+  it('pins family B (anodized graphite) and family C (emissive seam past the bloom threshold)', () => {
+    expect(MATERIALS.familyB.baseHex).toBe(STUDIO.metalGraphiteHex)
+    expect(MATERIALS.familyB.metalness).toBe(0.9)
+    expect(MATERIALS.familyB.roughness).toBe(0.55)
+    expect(MATERIALS.familyB.envMapIntensity).toBe(0.65)
+    expect(MATERIALS.familyC.baseHex).toBe(0x05070a)
+    expect(MATERIALS.familyC.metalness).toBe(0)
+    expect(MATERIALS.familyC.roughness).toBe(0.2)
+    expect(MATERIALS.familyC.emissiveIntensity).toBe(2.2)
   })
 })
 

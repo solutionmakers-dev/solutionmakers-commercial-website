@@ -45,7 +45,7 @@ import {
   SphereGeometry,
   Vector3,
 } from 'three'
-import { ACCENTS, STUDIO } from '../feel/constants'
+import { ACCENTS, MATERIALS, RENDER } from '../feel/constants'
 
 // ------------------------------------------------------------------ //
 // Registry types                                                     //
@@ -365,75 +365,65 @@ export function buildGeometries(): ArtifactGeometries {
 // The three PBR material families (spec §3, exactly three)           //
 // ------------------------------------------------------------------ //
 //
-// A single base material per family. Per-kind clones carry a slight roughness
-// offset inside family A's 0.28–0.45 window (spec's "subtle variation") so the
-// specular streak breaks differently across vanes vs rods vs rings — without a
-// 4th family or per-instance shaders. Family C is shared (one emissive material)
-// so `setAccent` mutates one object and every emissive part follows the form.
+// ALL art/tuning numbers come from `MATERIALS` in feel/constants.ts (binding
+// single-source-of-truth) — nothing is authored here. Family A is cloned per
+// kind so the roughness variation (spec §3 "subtle 0.28–0.45 variation") differs
+// across vane/spar/ring/rod/node; the clones are the materials actually rendered,
+// so they are exposed as `materials.A` (a list) — mutating them reaches every
+// rendered part (no dead handle). Family C splits into the shared accent seam and
+// a dedicated INK-DROP seam so SIGNATURE can carry Seal Crimson on the ink-drop
+// while the rest of C follows the form accent (spec §2). All family-C meshes are
+// tagged RENDER.bloomLayer — the only family the bloom composer ever sees.
 
-/**
- * Per-kind roughness inside the family window (spec §3: A 0.28–0.45 subtle
- * variation). Tuned to the TOP of the window: at metalness 1.0 the glossier end
- * clips the KEY reflection to white on the ~70 clustered curved parts and the
- * metal blooms (violating the binding "metal must never bloom" — verified by
- * screenshot). Rougher spreads the specular lobe below the bloom threshold while
- * keeping the long streak the hero vanes need.
- */
-const KIND_ROUGHNESS_A: Record<PartKind, number> = {
-  VANE: 0.42, // the hero blades — still the glossiest so the streak survives
-  SPAR: 0.45,
-  ROD: 0.44,
-  RING: 0.4,
-  NODE: 0.45,
-}
-/**
- * envMapIntensity — spec nominal 1.0. Trimmed (adjudicated, see progress.md): the
- * neutral RoomEnvironment PMREM has bright baked light panels; at metalness 1.0
- * and full intensity the satin over-mirrors them (the T1-flagged risk). 0.6 keeps
- * a legible metallic room reflection with less wash. NOTE: screenshot A/B showed
- * envInt is NOT the dominant blowout source — the pinned KEY directional (int 2.2)
- * specular on metalness-1.0 satin exceeds the linear-HDR bloom threshold and
- * blooms. That coupling is a render-rig fix (post-chain / light rig = T1 domain),
- * logged as the stage's #1 open risk for controller adjudication.
- */
-const ENV_INTENSITY_A = 0.6
-const ENV_INTENSITY_B = 0.45
+/** The ink-drop part — the SIGNATURE pulsing seam that carries Seal Crimson (spec §2). */
+export const INK_DROP_PART_ID: number = PARTS.find((p) => p.family === 'C')!.id
 
 export interface ArtifactMaterials {
-  /** Base family materials (A satin · B graphite · C emissive). */
-  A: MeshStandardMaterial
+  /**
+   * Every rendered family-A material (one per A mesh). A LIST, not a single
+   * handle: each A mesh clones the base for its per-kind roughness, so the base
+   * is rendered by nothing — future mutations (touch-glow onBeforeCompile, key
+   * breathing) must iterate this list to reach the rendered parts.
+   */
+  A: MeshStandardMaterial[]
+  /** Family B — one shared graphite material. */
   B: MeshStandardMaterial
+  /** Family C — the shared accent emissive seam (core-glow / non-ink nodes). */
   C: MeshStandardMaterial
-  /** Set the active accent — mutates family C's emissive (never recreated). */
+  /** Family C — the ink-drop emissive seam (Seal Crimson on SIGNATURE). */
+  Cink: MeshStandardMaterial
+  /** Set the active accent — mutates the shared family-C emissive (never recreated). */
   setAccent(hex: number): void
+  /** Set the ink-drop accent — mutates the ink-drop emissive (Seal Crimson on SIGNATURE). */
+  setInkAccent(hex: number): void
   dispose(): void
 }
 
-function makeFamilyA(): MeshStandardMaterial {
+function makeFamilyABase(): MeshStandardMaterial {
   return new MeshStandardMaterial({
-    color: STUDIO.metalSatinAlloyHex,
-    metalness: 1.0,
-    roughness: 0.35,
-    envMapIntensity: ENV_INTENSITY_A,
+    color: MATERIALS.familyA.baseHex,
+    metalness: MATERIALS.familyA.metalness,
+    roughness: MATERIALS.familyA.roughness,
+    envMapIntensity: MATERIALS.familyA.envMapIntensity,
   })
 }
 
 function makeFamilyB(): MeshStandardMaterial {
   return new MeshStandardMaterial({
-    color: STUDIO.metalGraphiteHex,
-    metalness: 0.9,
-    roughness: 0.55,
-    envMapIntensity: ENV_INTENSITY_B,
+    color: MATERIALS.familyB.baseHex,
+    metalness: MATERIALS.familyB.metalness,
+    roughness: MATERIALS.familyB.roughness,
+    envMapIntensity: MATERIALS.familyB.envMapIntensity,
   })
 }
 
 function makeFamilyC(): MeshStandardMaterial {
   return new MeshStandardMaterial({
-    color: 0x05070a,
-    metalness: 0,
-    roughness: 0.2,
-    emissive: ACCENTS.signature, // boot accent; setAccent swaps it per form
-    emissiveIntensity: 2.2, // the only material allowed past the bloom threshold
+    color: MATERIALS.familyC.baseHex,
+    metalness: MATERIALS.familyC.metalness,
+    roughness: MATERIALS.familyC.roughness,
+    emissive: ACCENTS.signature, // boot accent; setAccent/setInkAccent swap it per form
+    emissiveIntensity: MATERIALS.familyC.emissiveIntensity, // the only material past the bloom threshold
   })
 }
 
@@ -441,12 +431,22 @@ function makeFamilyC(): MeshStandardMaterial {
 // Instanced artifact — grouped by (geometry × family)                //
 // ------------------------------------------------------------------ //
 
-/** The (kind,family) instanced-mesh keys actually present in the registry. */
+/**
+ * Instanced-mesh key for a part: `${kind}-${family}`, except the ink-drop node
+ * gets its own `NODE-Cink` mesh so it can carry a distinct emissive (Seal Crimson
+ * on SIGNATURE) independent of the shared family-C accent (spec §2).
+ */
+export function meshKeyFor(part: PartDef): string {
+  if (part.id === INK_DROP_PART_ID) return 'NODE-Cink'
+  return `${part.kind}-${part.family}`
+}
+
+/** The instanced-mesh keys actually present in the registry, in first-seen order. */
 export const ARTIFACT_MESH_KEYS: string[] = (() => {
   const seen = new Set<string>()
   const keys: string[] = []
   for (const p of PARTS) {
-    const k = `${p.kind}-${p.family}`
+    const k = meshKeyFor(p)
     if (!seen.has(k)) {
       seen.add(k)
       keys.push(k)
@@ -470,14 +470,18 @@ export interface PartTransform {
 export interface Artifact {
   /** Parent group — add to the scene; rotation lives here (spec §5 rotate on parent). */
   root: Group
-  /** The instanced meshes, one per (kind,family) — pins the draw-call budget. */
+  /** The instanced meshes, one per mesh key — pins the draw-call budget. */
   meshes: InstancedMesh[]
+  /** The emissive-seam (family C) meshes — the ONLY meshes on RENDER.bloomLayer. */
+  emissiveMeshes: InstancedMesh[]
   materials: ArtifactMaterials
   geometries: ArtifactGeometries
   /** Write one form's 70 transforms into the instance matrices. */
   applyTransforms(transforms: readonly PartTransform[]): void
-  /** Swap the active accent (family C emissive + practical-light colour upstream). */
+  /** Swap the active accent (shared family-C emissive + practical-light colour upstream). */
   setAccent(hex: number): void
+  /** Swap the ink-drop accent (Seal Crimson on SIGNATURE, form accent otherwise). */
+  setInkAccent(hex: number): void
   dispose(): void
 }
 
@@ -495,35 +499,51 @@ const _s = new Vector3()
 export function buildArtifact(): Artifact {
   const geometries = buildGeometries()
 
-  const baseA = makeFamilyA()
+  const baseAtemplate = makeFamilyABase() // template only — cloned per A mesh, never rendered directly
   const baseB = makeFamilyB()
-  const baseC = makeFamilyC()
+  const baseC = makeFamilyC() // shared accent seam (non-ink C nodes)
+  const baseCInk = makeFamilyC() // the ink-drop seam (Seal Crimson on SIGNATURE)
 
-  // Per-kind family-A clones carry the roughness variation; B/C shared.
-  const materialFor = (kind: PartKind, family: Family): MeshStandardMaterial => {
+  const aMaterials: MeshStandardMaterial[] = [] // the family-A clones actually rendered
+
+  // Resolve the material for a mesh key. Family A clones the template with a
+  // per-kind roughness (spec §3 subtle variation) and records the clone so it can
+  // be mutated later. B is shared; C splits into shared-accent + ink-drop seams.
+  const materialForKey = (key: string, kind: PartKind): MeshStandardMaterial => {
+    if (key === 'NODE-Cink') return baseCInk
+    const family = key.split('-')[1] as Family
     if (family === 'B') return baseB
     if (family === 'C') return baseC
-    const mat = baseA.clone()
-    mat.roughness = KIND_ROUGHNESS_A[kind]
+    const mat = baseAtemplate.clone()
+    mat.roughness = MATERIALS.familyA.roughnessByKind[kind]
+    aMaterials.push(mat)
     return mat
   }
 
   // Group parts by mesh key, preserving registry order for stable slots.
   const groups = new Map<string, PartDef[]>()
   for (const key of ARTIFACT_MESH_KEYS) groups.set(key, [])
-  for (const p of PARTS) groups.get(`${p.kind}-${p.family}`)!.push(p)
+  for (const p of PARTS) groups.get(meshKeyFor(p))!.push(p)
 
   const root = new Group()
   root.name = 'artifact'
   const meshes: InstancedMesh[] = []
+  const emissiveMeshes: InstancedMesh[] = []
   const slots: PartSlot[] = new Array(PART_COUNT)
 
   for (const key of ARTIFACT_MESH_KEYS) {
     const members = groups.get(key)!
-    const [kindStr, familyStr] = key.split('-') as [PartKind, Family]
-    const mesh = new InstancedMesh(geometries[kindStr], materialFor(kindStr, familyStr), members.length)
+    const kindStr = key.split('-')[0] as PartKind
+    const mesh = new InstancedMesh(geometries[kindStr], materialForKey(key, kindStr), members.length)
     mesh.name = key
     mesh.frustumCulled = false // the object always fills the frame (spec §1)
+    // Family C is the ONLY family allowed past the bloom threshold (spec §3): tag
+    // its meshes onto the bloom layer so the bloom composer renders only them —
+    // metal (A/B) can never bloom, by construction.
+    if (key === 'NODE-C' || key === 'NODE-Cink') {
+      mesh.layers.enable(RENDER.bloomLayer)
+      emissiveMeshes.push(mesh)
+    }
     members.forEach((part, i) => {
       slots[part.id] = { meshKey: key, instanceIndex: i }
       // Seat every instance at its base transform so an un-applied mesh is valid.
@@ -542,16 +562,21 @@ export function buildArtifact(): Artifact {
   const meshByKey = new Map(meshes.map((m) => [m.name, m]))
 
   const materials: ArtifactMaterials = {
-    A: baseA,
+    A: aMaterials,
     B: baseB,
     C: baseC,
+    Cink: baseCInk,
     setAccent(hex: number): void {
       baseC.emissive.set(hex)
     },
+    setInkAccent(hex: number): void {
+      baseCInk.emissive.set(hex)
+    },
     dispose(): void {
-      baseA.dispose()
+      baseAtemplate.dispose()
       baseB.dispose()
       baseC.dispose()
+      baseCInk.dispose()
       for (const m of meshes) (m.material as MeshStandardMaterial).dispose?.()
     },
   }
@@ -574,10 +599,12 @@ export function buildArtifact(): Artifact {
   return {
     root,
     meshes,
+    emissiveMeshes,
     materials,
     geometries,
     applyTransforms,
     setAccent: materials.setAccent,
+    setInkAccent: materials.setInkAccent,
     dispose(): void {
       materials.dispose()
       for (const g of Object.values(geometries)) g.dispose()

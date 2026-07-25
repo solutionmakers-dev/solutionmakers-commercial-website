@@ -94,6 +94,13 @@ export const RENDER = {
   maxPixelRatio: 2, //            fixed ≤2 — DPR cap (spec §11 budget)
 
   // — UnrealBloom (spec §3) — metal must NEVER bloom; only the emissive-seam family passes —
+  // Enforced STRUCTURALLY by render layers (not by threshold alone): the bloom
+  // composer renders ONLY objects tagged `bloomLayer`, so no matter how bright the
+  // metal gets under the pinned KEY (int 2.2) on metalness-1.0 satin, it can never
+  // reach the bloom pass. This is the spec §3 "selective emissive-only bloom via
+  // layers" option — it keeps threshold/strength/radius/KEY at their binding
+  // values while making "metal must never bloom" true by construction.
+  bloomLayer: 1, //               render layer the emissive-seam meshes live on; the bloom composer renders only this layer
   bloomThreshold: 0.95, //        range 0.9–0.98 — luminance above which bloom applies (high = seams only)
   bloomStrength: 0.35, //         range 0.25–0.45 — bloom intensity; fix weak seams via emissiveIntensity, NOT this
   bloomRadius: 0.4, //            range 0.3–0.5 — bloom spread
@@ -177,6 +184,52 @@ export const STUDIO = {
   practicalIntensity: 0.6, //     PRACTICAL point light inside the core (colour = active accent)
   practicalDistance: 3, //        PRACTICAL point light range
   practicalDecay: 2, //           PRACTICAL point light decay
+} as const
+
+/* ------------------------------------------------------------------ *
+ * MATERIALS — the three PBR families (spec §3 "Materials — exactly 3").
+ * BINDING single-source-of-truth: no art/tuning number may live in a logic
+ * module. Every metalness / roughness / envMapIntensity / emissive value is
+ * authored here; parts.ts imports and applies them (materials mutated, never
+ * recreated). Base metal hexes reference the STUDIO palette above so a colour is
+ * declared once; only family C carries its own near-black seam base.
+ *
+ * Family C is the ONLY family allowed past the bloom threshold (spec §3). Its
+ * meshes are tagged RENDER.bloomLayer so the metal families A/B can never bloom.
+ * ------------------------------------------------------------------ */
+export const MATERIALS = {
+  // A. Machined Satin Alloy (~70% of parts) — the hero metal.
+  familyA: {
+    baseHex: STUDIO.metalSatinAlloyHex, // #C8CCD1 (from the palette)
+    metalness: 1.0, //            spec 1.0 — full metal
+    roughness: 0.35, //           spec 0.35 base of the 0.28–0.45 window
+    envMapIntensity: 1.0, //      spec nominal 1.0 (restored: selective bloom removed the reason to trim it)
+    // Subtle per-kind roughness inside the spec window (0.28–0.45) so the
+    // specular streak breaks differently across vane/spar/ring/rod/node without a
+    // 4th family or per-instance shaders (spec §3 "subtle variation").
+    roughnessByKind: {
+      VANE: 0.33, //              hero blades — glossiest so the long streak survives
+      SPAR: 0.4,
+      ROD: 0.38,
+      RING: 0.36,
+      NODE: 0.42,
+    } as Record<'VANE' | 'SPAR' | 'ROD' | 'RING' | 'NODE', number>,
+  },
+  // B. Anodized Graphite (~25%) — chassis / joints.
+  familyB: {
+    baseHex: STUDIO.metalGraphiteHex, // #23262B (from the palette)
+    metalness: 0.9, //            spec 0.9
+    roughness: 0.55, //           spec 0.55
+    envMapIntensity: 0.65, //     spec 0.65
+  },
+  // C. Emissive Seam (~5%) — seams / ring ticks / ink-drop. The ONLY family past
+  // the bloom threshold; emissive = active accent, switched per form.
+  familyC: {
+    baseHex: 0x05070a, //         spec near-black seam base
+    metalness: 0, //              spec 0
+    roughness: 0.2, //            spec 0.2
+    emissiveIntensity: 2.2, //    spec 2.2 — the only value allowed past the bloom threshold
+  },
 } as const
 
 /* ------------------------------------------------------------------ *

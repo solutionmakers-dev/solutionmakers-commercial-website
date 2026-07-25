@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { PART_COUNT, PARTS } from './parts'
+import { INK_DROP_PART_ID, PART_COUNT, PARTS } from './parts'
 import {
   FORM_LAYOUTS,
   FORM_LAYOUT_BY_ID,
+  isUnplaced,
   layoutForForm,
   sampleSPath,
+  UNPLACED_SENTINEL,
   type FormLayout,
 } from './forms'
 
@@ -132,6 +134,29 @@ describe('form layouts — every form accounts for all 70 parts', () => {
         expect(t!.q).toHaveLength(4)
         expect(t!.s).toHaveLength(3)
       }
+    }
+  })
+
+  it('AUTHORS every one of the 70 parts explicitly — none falls through to the default sentinel', () => {
+    // Guards the vacuous-count trap (review R1): a pre-filled origin default made
+    // the "70 parts" check pass while 28 parts sat unauthored at the origin. The
+    // sentinel is out of frame, so any fall-through is caught here (and would also
+    // trip the bounded-coords test below).
+    for (const l of FORM_LAYOUTS) {
+      const unplaced = l.transforms.flatMap((t, id) => (isUnplaced(t) ? [id] : []))
+      expect(unplaced, `${l.id} unplaced parts`).toEqual([])
+      for (const t of l.transforms) {
+        for (const c of t.p) expect(Math.abs(c)).not.toBe(UNPLACED_SENTINEL)
+      }
+    }
+  })
+
+  it('places the ink-drop part away from the origin on every form (no accidental centre bullseye)', () => {
+    // The ink-drop (family-C lead node) was among the parts left at the origin on
+    // SIGNATURE; assert it is genuinely authored on every form.
+    for (const l of FORM_LAYOUTS) {
+      const t = l.transforms[INK_DROP_PART_ID]!
+      expect(isUnplaced(t)).toBe(false)
     }
   })
 
