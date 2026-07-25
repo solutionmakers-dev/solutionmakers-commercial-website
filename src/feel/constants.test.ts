@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest'
+import { ACCENTS, FEEL, QUALITY, RENDER, STUDIO } from './constants'
+
+describe('FEEL constants (spec §5 table — binding values)', () => {
+  // The exact design-panel values; drift here changes the machine's feel and
+  // must be a deliberate edit, so they are pinned.
+  const expected: Record<keyof typeof FEEL, number> = {
+    tapMaxMovementPx: 8,
+    tapMaxDurationMs: 250,
+    tapIgnoreUntilMorphProgress: 0.8,
+    axisLockSlopPx: 10,
+    axisLockVerticalBias: 1.25,
+    swipeCommitDistancePx: 70,
+    swipeCommitVelocityPxPerMs: 0.55,
+    preTensionMaxProgress: 0.1,
+    preTensionDragRangePx: 160,
+    refundDurationMs: 150,
+    rotateGainDegPerPx: 0.35,
+    rotateInertiaDamping: 0.94,
+    rotateFlingMaxDegPerS: 540,
+    morphDurationMs: 900,
+    morphFastDurationMs: 450,
+    partTweenDurationMs: 420,
+    staggerWindowMs: 280,
+    settleOvershootDeg: 1.5,
+    settleDurationMs: 90,
+    pinchCommitScale: 1.3,
+    pinchExitScale: 0.75,
+    pinchFastForwardMs: 120,
+    tiltGainDeg: 6,
+    tiltDeadzoneDeg: 2,
+    tiltSmoothingLerp: 0.08,
+    wheelThresholdDeltaY: 120,
+    wheelLockoutMs: 400,
+    idleDriftDegPerS: 0.6,
+    idleBreathePeriodS0: 7.3,
+    idleBreathePeriodS1: 11.9,
+    idleMicroActionIntervalMinS: 8,
+    idleMicroActionIntervalMaxS: 20,
+    invitationDelayS: 30,
+    ringDetentDeg: 1.0,
+    ringOpacityIdle: 0.65,
+    ringOpacityGesture: 1.0,
+    ringOpacitySheet: 0.35,
+    sheetHeightVh: 55,
+    sheetAnimMs: 320,
+    arrivalAssemblyMs: 1400,
+  }
+
+  it('exports every section-5 constant with its authored value', () => {
+    for (const [key, value] of Object.entries(expected)) {
+      expect(FEEL[key as keyof typeof FEEL], key).toBe(value)
+    }
+  })
+
+  it('exposes no keys beyond the section-5 table (no stray magic numbers hide here)', () => {
+    expect(Object.keys(FEEL).sort()).toEqual(Object.keys(expected).sort())
+  })
+
+  it('encodes internally-consistent thresholds', () => {
+    expect(FEEL.morphFastDurationMs).toBeLessThan(FEEL.morphDurationMs)
+    expect(FEEL.idleMicroActionIntervalMinS).toBeLessThan(FEEL.idleMicroActionIntervalMaxS)
+    expect(FEEL.pinchExitScale).toBeLessThan(1)
+    expect(FEEL.pinchCommitScale).toBeGreaterThan(1)
+    expect(FEEL.preTensionMaxProgress).toBeLessThan(FEEL.tapIgnoreUntilMorphProgress)
+    // detent is a rotation-only overshoot; ring detent is even tighter
+    expect(FEEL.ringDetentDeg).toBeLessThanOrEqual(FEEL.settleOvershootDeg)
+  })
+})
+
+describe('RENDER constants (spec §3 post chain)', () => {
+  it('pins the coupled ACES + bloom system', () => {
+    expect(RENDER.toneMappingExposure).toBe(0.75)
+    expect(RENDER.maxPixelRatio).toBe(2)
+    expect(RENDER.bloomThreshold).toBe(0.95)
+    expect(RENDER.bloomStrength).toBe(0.35)
+    expect(RENDER.bloomRadius).toBe(0.4)
+    expect(RENDER.grainIntensity).toBe(0.02)
+    expect(RENDER.grainHoldFrames).toBe(3)
+    expect(RENDER.vignetteStrength).toBe(0.35)
+    expect(RENDER.vignetteInner).toBe(0.7)
+    expect(RENDER.vignetteSoftness).toBe(0.5)
+  })
+
+  it('holds the hard luminance floor at #0A0C0E', () => {
+    expect(RENDER.luminanceFloorHex).toBe(0x0a0c0e)
+  })
+})
+
+describe('STUDIO + ACCENTS constants (spec §2, §3)', () => {
+  it('carries the light rig with the spec ratio rim:key ≈ 1.4:2.2', () => {
+    expect(STUDIO.keyIntensity).toBe(2.2)
+    expect(STUDIO.rimIntensity).toBe(1.4)
+    expect(STUDIO.fillIntensity).toBe(0.5)
+    expect(STUDIO.practicalIntensity).toBe(0.6)
+    expect(STUDIO.keyColorHex).toBe(0xfff4e8)
+    expect(STUDIO.rimColorHex).toBe(0xbfd6ff)
+  })
+
+  it('names the six division accents + the seal crimson', () => {
+    expect(ACCENTS.compass).toBe(0x5b8def)
+    expect(ACCENTS.stack).toBe(0x8b7bff)
+    expect(ACCENTS.cortex).toBe(0x46e3ff)
+    expect(ACCENTS.turbine).toBe(0xffb454)
+    expect(ACCENTS.orrery).toBe(0x5be49b)
+    expect(ACCENTS.signature).toBe(0xeaf2f7)
+    expect(ACCENTS.sealCrimson).toBe(0xe8455a)
+  })
+})
+
+describe('QUALITY tiers (spec §11)', () => {
+  it('boots at the top tier and keeps a hysteresis band between shifts', () => {
+    expect(QUALITY.startTier).toBe(2)
+    expect(QUALITY.downshiftFps).toBeLessThan(QUALITY.upshiftFps)
+  })
+
+  it('degrades in the spec order: DPR, grain, floor mirror, bloom', () => {
+    const t2 = QUALITY.tiers[2]
+    const t1 = QUALITY.tiers[1]
+    const t0 = QUALITY.tiers[0]
+    // DPR is monotonic non-increasing as the tier falls
+    expect(t2.dprCap).toBeGreaterThanOrEqual(t1.dprCap)
+    expect(t1.dprCap).toBeGreaterThanOrEqual(t0.dprCap)
+    // full quality at the top, everything shed at the bottom
+    expect(t2).toMatchObject({ grain: true, floorMirror: true, bloom: true })
+    expect(t0).toMatchObject({ grain: false, floorMirror: false, bloom: false })
+    // the middle tier has already dropped the floor mirror hint but keeps grain+bloom
+    expect(t1.floorMirror).toBe(false)
+    expect(t1.grain).toBe(true)
+    expect(t1.bloom).toBe(true)
+  })
+})

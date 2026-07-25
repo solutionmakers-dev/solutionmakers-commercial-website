@@ -1,0 +1,227 @@
+/**
+ * THE ARTIFACT — single source of truth for every tuning number.
+ *
+ * BINDING CONVENTION (reviewers reject violations): no logic module may contain
+ * a magic feel/tuning/art number. Every gesture threshold, motion duration,
+ * render parameter, studio colour and light value lives here with its authored
+ * value, tuning range and a one-line meaning. Modules import from this file.
+ *
+ * Sections:
+ *   FEEL     — gesture grammar + motion choreography (spec §4, §5, §8)
+ *   RENDER   — renderer + post chain (spec §3 post, §11)
+ *   STUDIO   — 4-layer environment + product light rig (spec §3)
+ *   ACCENTS  — per-division accent hues (spec §2)
+ *   QUALITY  — fps-sampled tier thresholds + per-tier settings (spec §11)
+ *
+ * Colours are stored as 0xRRGGBB integers (sRGB authored) unless noted.
+ */
+
+/* ------------------------------------------------------------------ *
+ * FEEL — gesture grammar & motion choreography (spec §5 constant table)
+ * Values are the design panel's; ranges are the safe tuning envelope.
+ * ------------------------------------------------------------------ */
+export const FEEL = {
+  // — Tap classification (spec §5) —
+  tapMaxMovementPx: 8, //         range 6–12 — pointer travel under which a release is a tap, not a drag
+  tapMaxDurationMs: 250, //       range 200–320 — press duration under which a release is a tap
+  tapIgnoreUntilMorphProgress: 0.8, // range 0.7–0.9 — below this morph progress a tap is ignored; at/above opens the destination sheet
+
+  // — Axis lock (spec §5) —
+  axisLockSlopPx: 10, //          range 8–14 — travel before the pointer session commits to an axis (also the setPointerCapture point — NEVER on pointerdown)
+  axisLockVerticalBias: 1.25, //  range 1.15–1.4 — |dy| must exceed this × |dx| for vertical (navigation) to win; lock is irrevocable per pointer
+
+  // — Swipe → next/prev form (spec §5) —
+  swipeCommitDistancePx: 70, //   range 55–90 — vertical travel that commits a form change
+  swipeCommitVelocityPxPerMs: 0.55, // range 0.45–0.7 — release flick speed that commits regardless of distance
+  preTensionMaxProgress: 0.1, //  range 0.08–0.12 — max morph progress a sub-threshold scrub may reach (the tactile coupling cap; the committed morph continues from here)
+  preTensionDragRangePx: 160, //  range 130–200 — finger travel mapped (sqrt-eased) across the pre-tension window
+  refundDurationMs: 150, //       range 120–200 — sub-threshold release animates back to rest over this (state never teleports)
+
+  // — Horizontal drag → object Y rotation (spec §5) —
+  rotateGainDegPerPx: 0.35, //    range 0.25–0.45 — degrees of yaw per pixel of horizontal drag (1:1 feel)
+  rotateInertiaDamping: 0.94, //  range 0.9–0.97 — per-frame fling damping, applied frame-rate-independently as pow(d, dt·60)
+  rotateFlingMaxDegPerS: 540, //  range 360–720 — clamp on release fling angular velocity
+
+  // — Morph choreography (spec §4) —
+  morphDurationMs: 900, //        range 800–1000 — standard form-to-form morph wall-clock
+  morphFastDurationMs: 450, //    range 380–520 — fast/re-target morph wall-clock
+  partTweenDurationMs: 420, //    range 360–480 — per-part tween length inside the morph
+  staggerWindowMs: 280, //        range 220–340 — spread of per-part start delays (core-out by tier)
+  settleOvershootDeg: 1.5, //     range 1.0–2.0 — rotation-channel-only detent overshoot (position/scale arrive dead-on; nothing bounces)
+  settleDurationMs: 90, //        range 70–120 — time for the overshoot to damp back to seated
+
+  // — Pinch → overview "The Bench" (spec §5, §7) —
+  pinchCommitScale: 1.3, //       range 1.25–1.4 — pinch-out factor that commits to overview
+  pinchExitScale: 0.75, //        range 0.7–0.82 — pinch-in factor that exits overview
+  pinchFastForwardMs: 120, //     range 90–160 — a mid-morph pinch fast-forwards the morph first (never explode a half-configured object)
+
+  // — Device tilt parallax (spec §5, §8) —
+  tiltGainDeg: 6, //              range 4–8 — max counter-tilt parallax; never drives navigation
+  tiltDeadzoneDeg: 2, //          range 1–3 — tilt magnitude ignored before parallax responds
+  tiltSmoothingLerp: 0.08, //     range 0.05–0.12 — per-frame lerp toward the target tilt
+
+  // — Wheel / trackpad (spec §5) —
+  wheelThresholdDeltaY: 120, //   range 90–160 — accumulated deltaY for one form step
+  wheelLockoutMs: 400, //         range 300–500 — post-commit wheel lockout defeating inertial-scroll machine-gunning
+
+  // — Idle: living machine (spec §8) —
+  idleDriftDegPerS: 0.6, //       range 0.4–0.9 — idle yaw drift, direction inherited from last fling
+  idleBreathePeriodS0: 7.3, //    range 6–9 — first incommensurate light-breathing sine period
+  idleBreathePeriodS1: 11.9, //   range 10–14 — second incommensurate light-breathing sine period
+  idleMicroActionIntervalMinS: 8, //  range 6–10 — min gap between single-part maintenance micro-actions
+  idleMicroActionIntervalMaxS: 20, // range 16–26 — max gap between micro-actions (never overlapping)
+  invitationDelayS: 30, //        range 25–40 — first-visit wait before the partial-morph invitation nudge
+
+  // — Orbital ring (spec §6) —
+  ringDetentDeg: 1.0, //          range 0.5–1.5 — ring seating detent overshoot
+  ringOpacityIdle: 0.65, //       range 0.5–0.75 — ring opacity at idle
+  ringOpacityGesture: 1.0, //     fixed 1.0 — ring opacity during active gesture
+  ringOpacitySheet: 0.35, //      range 0.25–0.45 — ring opacity while a sheet is open
+
+  // — Sheets & arrival (spec §9, §10) —
+  sheetHeightVh: 55, //           range 50–62 — bottom-sheet height as viewport-height %
+  sheetAnimMs: 320, //            range 260–380 — sheet open/close animation
+  arrivalAssemblyMs: 1400, //     range 1200–1600 — first-visit part-assembly duration (the intro IS a morph)
+} as const
+
+/* ------------------------------------------------------------------ *
+ * RENDER — renderer + post chain (spec §3 "Post chain", §11)
+ * The coupled system: ACES 0.75 exposure, bloom that never touches metal,
+ * one cheap grain+vignette final pass, hard luminance floor.
+ * ------------------------------------------------------------------ */
+export const RENDER = {
+  toneMappingExposure: 0.75, //   range 0.68–0.82 — ACESFilmic exposure; debug "too dark" by raising fill+wall, NOT this
+  maxPixelRatio: 2, //            fixed ≤2 — DPR cap (spec §11 budget)
+
+  // — UnrealBloom (spec §3) — metal must NEVER bloom; only the emissive-seam family passes —
+  bloomThreshold: 0.95, //        range 0.9–0.98 — luminance above which bloom applies (high = seams only)
+  bloomStrength: 0.35, //         range 0.25–0.45 — bloom intensity; fix weak seams via emissiveIntensity, NOT this
+  bloomRadius: 0.4, //            range 0.3–0.5 — bloom spread
+
+  // — Grain + vignette final pass (spec §3) —
+  grainIntensity: 0.02, //        range 0.015–0.03 — film-grain amplitude (2%); killed on low tier
+  grainHoldFrames: 3, //          range 2–4 — frames a grain pattern is held (per-frame grain shimmers on OLED)
+  vignetteStrength: 0.35, //      range 0.25–0.45 — max corner darkening
+  vignetteInner: 0.7, //          range 0.6–0.8 — normalised radius where vignette begins
+  vignetteSoftness: 0.5, //       range 0.35–0.6 — vignette falloff width
+
+  // — Hard luminance floor (spec §3 "no rendered pixel darker than #0A0C0E") —
+  // Enforced as the last op of the final pass: out = max(out, floor). Guarantees
+  // the darkest-pixel audit by construction; a +1 LSB epsilon guards renderer rounding.
+  luminanceFloorHex: 0x0a0c0e, // fixed — audit asserts every rendered channel ≥ this
+} as const
+
+/* ------------------------------------------------------------------ *
+ * STUDIO — 4-layer background + product light rig (spec §3)
+ * Never a void: lit wall gradient, cyclorama floor, presence halo, grain.
+ * ------------------------------------------------------------------ */
+export const STUDIO = {
+  // — Screen-space background rig —
+  backdropDistance: 10, //        world units behind origin the background planes sit (well behind the object)
+  // ACES @0.75 crushes the authored wall hexes near-black; this linear gain is
+  // applied to background-layer colours so the wall survives tone mapping and
+  // reads as a lit studio (spec debug rule: "too dark → raise wall, NOT exposure").
+  backgroundLinearGain: 5.0, //   range 3–8 — tuned by screenshot; the floor clamp still guards the audit
+
+  // — Layer 1: radial backdrop gradient wall (centred 50%x / 42%y) —
+  backdropCoreHex: 0x1a1d22, //   core colour at gradient centre (reads as a lit studio wall)
+  backdropMidHex: 0x111318, //    colour at 55% of the gradient radius
+  backdropEdgeHex: 0x0b0d10, //   colour at the gradient edge (still ≥ luminance floor)
+  backdropCenterX: 0.5, //        gradient centre X in screen fraction
+  backdropCenterY: 0.42, //       gradient centre Y in screen fraction (biased above middle)
+  backdropMidStop: 0.55, //       radius fraction at which the mid colour lands
+
+  // — Layer 2: cyclorama floor band —
+  floorHorizonY: 0.78, //         range 0.72–0.82 — screen-height fraction below which the floor band lives
+  floorNearHex: 0x14171c, //      floor colour at the wall/floor seam
+  floorFarHex: 0x0c0e11, //       floor colour at the bottom edge
+  floorLightBoost: 1.6, //        range 1.2–2.0 — extra key-light pool on the cyclorama so the floor reads distinctly under ACES
+  seamGlowHex: 0x1e2229, //       wall/floor seam glow-line colour
+  seamGlowOpacity: 0.28, //       range 0.1–0.35 — seam glow opacity (spec baseline 0.12, boosted for the ×gain/ACES pipeline)
+  contactShadowHex: 0x000000, //  baked contact-shadow blob colour
+  contactShadowOpacity: 0.35, //  range 0.28–0.42 — contact-shadow darkness
+  contactShadowWidth: 0.25, //    range 0.2–0.3 — contact-shadow blob width in screen fraction
+  floorMirrorOpacity: 0.06, //    range 0.04–0.08 — mirrored floor hint (killed on low tier)
+
+  // — Layer 3: presence halo (active accent wash behind the silhouette) —
+  haloOpacity: 0.05, //           range 0.03–0.07 — accent wash opacity (one saturated hue, ≤5% of screen)
+  haloWidth: 0.7, //              range 0.6–0.8 — halo width in screen fraction
+
+  // — Engraved panel-line parallax detail (the "chamber" cue, adjudicated) —
+  panelLineHex: 0x1c2027, //      engraved panel-line colour on the backdrop
+  panelLineOpacity: 0.38, //      range 0.25–0.5 — panel-line contrast against the wall (kept faint; masked off the floor)
+  panelLineParallaxPx: 14, //     range 8–20 — max panel-line shift under full tilt
+
+  // — Palette (spec §3) — metals & text, referenced by materials/DOM —
+  metalSatinAlloyHex: 0xc8ccd1, //  material A base
+  metalGunmetalHex: 0x4a4f56, //    accent metal
+  metalGraphiteHex: 0x23262b, //    material B base (anodized graphite)
+  textPrimaryHex: 0xedf0f3, //      never pure white
+  textSecondaryHex: 0xc6cbd2,
+  textMutedHex: 0x8a9098,
+  sheetSurfaceHex: 0x14161a, //     sheet surface (rendered at 94% opacity in the DOM)
+
+  // — Product light rig (spec §3) — azimuth from +Z toward +X, elevation from horizon —
+  lightDistance: 6, //            world units from origin the directional sources sit
+  keyColorHex: 0xfff4e8, //       KEY — warm daylight
+  keyIntensity: 2.2, //           KEY intensity (keep rim:key ≈ 1.4:2.2)
+  keyAzimuthDeg: -45, //          KEY upper-left-front azimuth
+  keyElevationDeg: 35, //         KEY elevation
+  rimColorHex: 0xbfd6ff, //       RIM — cool; the daylight-legibility insurance (silhouette never merges with backdrop)
+  rimIntensity: 1.4, //           RIM intensity
+  rimAzimuthDeg: 135, //          RIM behind-right azimuth
+  rimElevationDeg: -10, //        RIM below-equator elevation
+  fillSkyHex: 0x2a3038, //        FILL hemisphere sky colour
+  fillGroundHex: 0x14161a, //     FILL hemisphere ground colour
+  fillIntensity: 0.5, //          FILL intensity
+  practicalIntensity: 0.6, //     PRACTICAL point light inside the core (colour = active accent)
+  practicalDistance: 3, //        PRACTICAL point light range
+  practicalDecay: 2, //           PRACTICAL point light decay
+} as const
+
+/* ------------------------------------------------------------------ *
+ * ACCENTS — per-division accent hue (spec §2). Exactly one on screen at a time.
+ * Emission + thin UI strokes only, never large albedo.
+ * ------------------------------------------------------------------ */
+export const ACCENTS = {
+  compass: 0x5b8def, //   01 Consulting — Steel Blue
+  stack: 0x8b7bff, //     02 Software Products — Violet
+  cortex: 0x46e3ff, //    03 AI Systems — Ion Cyan (brand accent, flagship)
+  turbine: 0xffb454, //   04 Hardware Innovation — Signal Amber
+  orrery: 0x5be49b, //    05 R&D Lab — Lab Green
+  signature: 0xeaf2f7, // 06 Home + Contact — Neutral
+  sealCrimson: 0xe8455a, // 06 ink-drop + CTA strokes only — Seal Crimson
+} as const
+
+/* ------------------------------------------------------------------ *
+ * QUALITY — fps-sampled tiers 0/1/2 with hysteresis (spec §11)
+ * Tier 2 = full quality; degrade order as tiers drop: DPR → grain → floor
+ * mirror hint → bloom. Hysteresis + cooldown prevent tier flapping.
+ * ------------------------------------------------------------------ */
+export interface QualityTierSettings {
+  /** Device-pixel-ratio cap for this tier (still bounded by RENDER.maxPixelRatio). */
+  dprCap: number
+  /** Grain final-pass enabled. */
+  grain: boolean
+  /** 6% mirrored floor hint enabled. */
+  floorMirror: boolean
+  /** UnrealBloom enabled. */
+  bloom: boolean
+}
+
+export const QUALITY = {
+  startTier: 2, //                boot at full quality, degrade if fps can't hold
+  sampleWindowFrames: 60, //      range 45–90 — frames averaged before a tier decision (~1s at 60fps)
+  downshiftFps: 45, //            range 40–50 — sustained average below this drops a tier
+  upshiftFps: 57, //              range 55–59 — sustained average above this raises a tier (gap = hysteresis band)
+  changeCooldownMs: 2000, //      range 1500–3000 — settle time after any tier change before the next (anti-flap)
+
+  // Per-tier render settings (degrade order: DPR, grain, floor mirror hint, bloom).
+  tiers: {
+    2: { dprCap: 2, grain: true, floorMirror: true, bloom: true },
+    1: { dprCap: 1.5, grain: true, floorMirror: false, bloom: true },
+    0: { dprCap: 1, grain: false, floorMirror: false, bloom: false },
+  } as Record<0 | 1 | 2, QualityTierSettings>,
+} as const
+
+export type QualityTier = 0 | 1 | 2

@@ -1,0 +1,89 @@
+/* Self-hosted fonts (spec §3 Typography). @import must precede all other rules. */
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/space-grotesk/500.css';
+@import '@fontsource/space-grotesk/600.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+/* ---- Reset ---- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* overscroll-behavior:none on html/body — mobile browsers pointercancel drags
+   otherwise (v1 postmortem). Background is the luminance floor so no flash of
+   pure black precedes the first frame. */
+html,
+body {
+  height: 100%;
+  overscroll-behavior: none;
+  background: #0a0c0e;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  color: #edf0f3;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* ---- The 3D viewport ---- */
+/* Full-viewport fixed canvas. touch-action:none — this element hosts the gesture
+   controller; without it mobile browsers steal drags (v1 lesson, binding).
+   user-select + transparent tap-highlight scoped to the 3D layer only. */
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  display: block;
+  z-index: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ---- DOM overlay (titles, ring labels, sheets — populated in later stages) ---- */
+/* Sits above the canvas but is pointer-transparent so gestures reach #scene;
+   interactive descendants opt back in with pointer-events:auto. */
+#ui {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* ---- A11y mirror ---- */
+/* Visually hidden via clip/clip-path (NEVER display:none — screen readers and
+   the JS-off <noscript> path both depend on it staying in the a11y tree). */
+#mirror {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* WebGL-boot failure reveals the essentials (parallels the <noscript> block). */
+#mirror[data-fallback='true'] {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: normal;
+}
+
+:focus-visible {
+  outline: 2px solid #46e3ff;
+  outline-offset: 2px;
+}
