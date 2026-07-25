@@ -137,3 +137,51 @@ describe('SheetLayer DOM (jsdom)', () => {
     expect(container.querySelector('.sm-sheet__title')).toBeNull()
   })
 })
+
+describe('SheetLayer a11y (jsdom) — inert when closed, exposed when open (spec §5, §10)', () => {
+  it('the panel is a named dialog (never aria-hidden); the root is inert only while closed', () => {
+    const container = document.createElement('div')
+    const sheet = new SheetLayer(container, { onRequestClose: vi.fn() })
+    const root = container.querySelector('.sm-sheet-root') as HTMLElement
+    const panel = container.querySelector('.sm-sheet') as HTMLElement
+    expect(panel.getAttribute('aria-hidden')).toBeNull() // exposed to AT, never blanket-hidden
+    expect(panel.getAttribute('role')).toBe('dialog')
+    expect(root.hasAttribute('inert')).toBe(true) // closed → out of the tab order + a11y tree
+    sheet.show(6)
+    expect(root.hasAttribute('inert')).toBe(false) // open → the conversion CTA is reachable by AT
+    expect(panel.getAttribute('aria-label')).toContain('Make With Us') // the dialog is named
+    sheet.hide()
+    expect(root.hasAttribute('inert')).toBe(true) // closed again → unfocusable
+  })
+})
+
+describe('SheetLayer overscroll-past-top touch guard (jsdom) — spec §5 blocking', () => {
+  function touch(type: string, clientY: number): Event {
+    const e = new Event(type, { cancelable: true, bubbles: true })
+    Object.defineProperty(e, 'touches', { value: [{ clientY }], configurable: true })
+    return e
+  }
+
+  it('preventDefaults a downward content touchmove at scrollTop 0 (keeps the dismiss stream alive)', () => {
+    const container = document.createElement('div')
+    const sheet = new SheetLayer(container, { onRequestClose: vi.fn() })
+    sheet.show(3)
+    const content = container.querySelector('.sm-sheet__content') as HTMLElement
+    // content.scrollTop is 0 by default in jsdom (no layout).
+    content.dispatchEvent(touch('touchstart', 100))
+    const move = touch('touchmove', 140) // dragging DOWN 40px at the top → overscroll-past-top
+    content.dispatchEvent(move)
+    expect(move.defaultPrevented).toBe(true)
+  })
+
+  it('does NOT preventDefault an upward content touchmove (native scroll is preserved)', () => {
+    const container = document.createElement('div')
+    const sheet = new SheetLayer(container, { onRequestClose: vi.fn() })
+    sheet.show(3)
+    const content = container.querySelector('.sm-sheet__content') as HTMLElement
+    content.dispatchEvent(touch('touchstart', 140))
+    const move = touch('touchmove', 100) // dragging UP → scroll down through content
+    content.dispatchEvent(move)
+    expect(move.defaultPrevented).toBe(false)
+  })
+})

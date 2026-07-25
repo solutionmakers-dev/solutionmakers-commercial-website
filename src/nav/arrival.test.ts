@@ -35,7 +35,7 @@ function toLock(o: Orchestrator): void {
 }
 
 describe('Arrival — first visit vs return-visit compression (spec §9)', () => {
-  it('a first visit plays the full 1.4s assembly, marks visited, and offers to teach', () => {
+  it('a first visit plays the full 1.4s assembly, marks visited, and teaches at LOCK (not t≈0.4s)', () => {
     const storage = fakeStorage()
     const onTeach = vi.fn()
     const o = makeOrchestrator({ storage, hooks: { onTeach } })
@@ -43,7 +43,9 @@ describe('Arrival — first visit vs return-visit compression (spec §9)', () =>
     expect(o.choreo.isMorphing).toBe(true)
     expect(o.choreo.lockMs).toBe(FEEL.arrivalAssemblyMs) // 1400
     expect(storage.map[STORAGE.visited]).toBe('1') // next visit will compress
-    expect(onTeach).toHaveBeenCalledTimes(1)
+    expect(onTeach).not.toHaveBeenCalled() // deferred to the arrival lock (spec §9 ~t=2.3s)
+    toLock(o)
+    expect(onTeach).toHaveBeenCalledTimes(1) // fired once the SIGNATURE seated
   })
 
   it('a return visit plays the compressed 0.9s assembly and does NOT teach', () => {
@@ -53,7 +55,35 @@ describe('Arrival — first visit vs return-visit compression (spec §9)', () =>
     o.arrive()
     expect(o.choreo.isMorphing).toBe(true)
     expect(o.choreo.lockMs).toBe(ARRIVAL.returnAssemblyMs) // 900
+    toLock(o)
     expect(onTeach).not.toHaveBeenCalled()
+  })
+
+  it('the teaching beat fires a 10% pre-tension nudge toward Form 01 at the arrival lock (spec §9)', () => {
+    const storage = fakeStorage()
+    const o = makeOrchestrator({ storage })
+    o.arrive()
+    let sawSettle = false
+    for (let i = 0; i < 200 && o.choreo.isMorphing; i++) {
+      o.update(16, i * 16)
+      if (o.choreo.state === 'refunding') sawSettle = true // the nudge settling back
+    }
+    expect(sawSettle).toBe(true) // the pre-tension nudge really ran (not the chevron alone)
+    expect(o.choreo.state).toBe('idle') // and it resolves cleanly back to rest
+    expect(o.current).toBe(6) // the nudge never counts as leaving SIGNATURE
+    expect(o.hasNavigatedAway).toBe(false)
+  })
+})
+
+describe('Deep-link arrival compression (spec §9/§10)', () => {
+  it('a boot deep link marks visited and uses the compressed assembly, not the full 1.4s', () => {
+    const storage = fakeStorage()
+    const o = makeOrchestrator({ storage })
+    o.applyHash('#/ai', true)
+    expect(o.current).toBe(3)
+    expect(o.choreo.isMorphing).toBe(true) // assembling in, not an instant snap
+    expect(o.choreo.lockMs).toBe(ARRIVAL.returnAssemblyMs) // compressed (0.9s), not 1400
+    expect(storage.map[STORAGE.visited]).toBe('1') // the next home visit also compresses
   })
 })
 
@@ -82,6 +112,7 @@ describe('Arrival — prefers-reduced-motion path (spec §9)', () => {
     const onTeach = vi.fn()
     const o = makeOrchestrator({ reducedMotion: true, storage, hooks: { onTeach } })
     o.arrive()
+    toLock(o)
     expect(onTeach).not.toHaveBeenCalled()
   })
 })
@@ -99,6 +130,14 @@ describe('SIGNATURE home framing — hasNavigatedAway (spec §2)', () => {
     o.enterOverview()
     o.selectGhost(2)
     expect(o.hasNavigatedAway).toBe(true)
+  })
+
+  it('a same-form re-target during the arrival keeps the SIGNATURE home framing (spec §2)', () => {
+    const o = makeOrchestrator({ startForm: 6 })
+    o.arrive() // assembling FORM 06
+    o.update(200, 0) // mid-assembly, still morphing
+    o.jumpTo(6) // tap ring-tick 06 — the SAME form
+    expect(o.hasNavigatedAway).toBe(false) // never left 06 → title stays the wordmark reveal
   })
 })
 

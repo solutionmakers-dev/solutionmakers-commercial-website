@@ -207,13 +207,19 @@ export class SheetLayer {
   private lastMoveY = 0
   private lastMoveT = 0
   private lastVel = 0
+  private touchStartY = 0
 
   constructor(container: HTMLElement, private readonly opts: SheetLayerOptions) {
     this.reducedMotion = opts.reducedMotion ?? false
     const doc = container.ownerDocument
     this.root = doc.createElement('div')
     this.root.className = 'sm-sheet-root'
-    this.root.setAttribute('aria-hidden', 'true') // real copy lives in the a11y mirror
+    // Closed → `inert`: the panel's real anchors (email / LinkedIn / "Start a project"
+    // CTA) drop out of the tab order AND the a11y tree, so an off-screen closed sheet
+    // never leaves the conversion CTA as a focusable, AT-invisible ghost (spec §5
+    // keyboard map, §10; T5 review R1 blocking). Opening removes inert → the dialog and
+    // its anchors ARE exposed to assistive tech (never a blanket aria-hidden).
+    this.root.setAttribute('inert', '')
     // CSS reads the sheet geometry/timing from these vars so the single source of
     // truth stays feel/constants.ts (no duplicated 55vh / 320ms magic in the CSS).
     this.root.style.setProperty('--sm-sheet-h', `${FEEL.sheetHeightVh}vh`)
@@ -224,7 +230,8 @@ export class SheetLayer {
     this.panel = doc.createElement('div')
     this.panel.className = 'sm-sheet'
     this.panel.setAttribute('role', 'dialog')
-    this.panel.setAttribute('aria-label', 'Division details')
+    this.panel.setAttribute('aria-modal', 'true')
+    this.panel.setAttribute('aria-label', 'Division details') // refined per-form in render()
 
     this.grab = doc.createElement('div')
     this.grab.className = 'sm-sheet__grab'
@@ -257,6 +264,7 @@ export class SheetLayer {
     this.content.scrollTop = 0
     this.applyTransform()
     this.root.classList.add('is-open')
+    this.root.removeAttribute('inert') // expose the dialog + its anchors to assistive tech
   }
 
   /** Close the sheet (driven by the orchestrator — grab-strip dismiss routes through
@@ -267,6 +275,7 @@ export class SheetLayer {
     this.followPx = 0
     this.applyTransform()
     this.root.classList.remove('is-open')
+    this.root.setAttribute('inert', '') // closed → unfocusable + out of the a11y tree
   }
 
   /** A morph changed the underlying division while the sheet is open: cross-fade the
@@ -299,6 +308,7 @@ export class SheetLayer {
     this.content.innerHTML = ''
     this.panel.style.setProperty('--sm-accent', accent)
     this.panel.classList.toggle('is-contact', model.kind === 'contact')
+    this.panel.setAttribute('aria-label', `${model.designation} — ${model.title}`) // the dialog's accessible name
 
     // Header: docked ink-drop (contact) + accent designation rule + title + tagline.
     const header = this.el('div', 'sm-sheet__header')
@@ -404,6 +414,10 @@ export class SheetLayer {
         // pointer so the drag survives leaving the panel (spec §5 grab-strip 1:1).
         if (!this.captured) {
           this.panel.setPointerCapture?.(e.pointerId)
+          // The dismiss is now underway: fully cede the content's vertical pan to us for
+          // the rest of the gesture so the browser can't reclaim it mid-drag (belt to the
+          // non-passive touchmove preventDefault below). Restored on release.
+          this.content.style.touchAction = 'none'
           this.captured = true
         }
         e.stopPropagation()
@@ -416,6 +430,7 @@ export class SheetLayer {
       if (!this.dragging) return
       this.dragging = false
       this.captured = false
+      this.content.style.touchAction = '' // restore the CSS pan-y for native scrolling
       const dy = e.clientY - this.dragStartY
       const decision = dismissDecision({
         scrollTop: this.content.scrollTop,
@@ -436,6 +451,26 @@ export class SheetLayer {
     this.panel.addEventListener('pointermove', onMove)
     this.panel.addEventListener('pointerup', onUp)
     this.panel.addEventListener('pointercancel', onUp)
+
+    // Touch: `touch-action:pan-y` on the content otherwise lets the browser own the
+    // vertical pan, which POINTERCANCELS our dismiss stream at the top (the content drag
+    // stayed +0px and never dismissed — T5 review R1 blocking). A NON-PASSIVE touchmove
+    // preventDefaults exactly when the pure guard says the content is eligible to dismiss
+    // (scrollTop 0, downward), so the overscroll-past-top gesture follows the finger 1:1
+    // instead of being ceded. Upward drags (native scroll) and mid-scroll drags are never
+    // blocked — the pure `dismissDecision` stays the single decision core.
+    const onTouchStart = (e: TouchEvent): void => {
+      this.touchStartY = e.touches[0]?.clientY ?? 0
+    }
+    const onTouchMove = (e: TouchEvent): void => {
+      if (!this.open) return
+      const y = e.touches[0]?.clientY ?? this.touchStartY
+      const dy = y - this.touchStartY
+      const { follow } = dismissDecision({ scrollTop: this.content.scrollTop, dragDy: dy, fromGrabStrip: false })
+      if (follow > 0 && e.cancelable) e.preventDefault()
+    }
+    this.content.addEventListener('touchstart', onTouchStart, { passive: true })
+    this.content.addEventListener('touchmove', onTouchMove, { passive: false })
   }
 
   private applyTransform(): void {

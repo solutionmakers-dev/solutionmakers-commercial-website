@@ -134,6 +134,8 @@ export class MirrorLayer {
     }
 
     const contact = doc.createElement('section')
+    const contactHeading = doc.createElement('h2') // parity with the division sections
+    contactHeading.textContent = 'Contact'
     const emailLink = doc.createElement('a')
     emailLink.href = model.contact.emailHref
     emailLink.textContent = model.contact.email
@@ -141,7 +143,7 @@ export class MirrorLayer {
     liLink.href = model.contact.linkedinHref
     liLink.textContent = 'LinkedIn'
     liLink.rel = 'noopener'
-    contact.append(emailLink, liLink)
+    contact.append(contactHeading, emailLink, liLink)
     root.appendChild(contact)
 
     this.live = doc.createElement('div')

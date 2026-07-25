@@ -144,6 +144,14 @@ describe('Orchestrator — tap routing discipline (spec §2, §5)', () => {
     expect(o.state.isSheetOpen).toBe(false)
   })
 
+  it('a tap on the object raised ABOVE an open sheet dismisses it ("tap above" — spec §5)', () => {
+    const o = makeOrchestrator({ startForm: 2 })
+    o.routeTap({ kind: 'object' }) // open the division sheet
+    expect(o.state.isSheetOpen).toBe(true)
+    o.routeTap({ kind: 'object' }) // tap the object floating over the sheet → dismiss
+    expect(o.state.isSheetOpen).toBe(false)
+  })
+
   it('an object tap below 80% morph progress is IGNORED; at/above it opens the destination', () => {
     const o = makeOrchestrator({ startForm: 1 })
     o.navTo(2)
@@ -243,7 +251,7 @@ describe('Orchestrator — deep links (spec §10)', () => {
     o.applyHash('#/ai', true) // initial = boot-time
     expect(o.current).toBe(3)
     expect(o.choreo.isMorphing).toBe(true) // assembling in, not instantly seated
-    // The arrival assembly is 1.4s — drive enough frames to lock.
+    // The compressed deep-link assembly is 0.9s — drive enough frames to lock.
     for (let i = 0; i < 120 && o.choreo.isMorphing; i++) o.update(16, i * 16)
     expect(o.choreo.state).toBe('idle')
     expect(o.state.formIndex).toBe(3)

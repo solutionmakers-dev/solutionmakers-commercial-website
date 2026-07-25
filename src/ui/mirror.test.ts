@@ -64,8 +64,18 @@ describe('MirrorLayer DOM (jsdom)', () => {
 
   it('never uses display:none (stays in the a11y tree — spec §10)', () => {
     const mirrorEl = document.createElement('main')
+    document.body.appendChild(mirrorEl)
     new MirrorLayer(mirrorEl)
     const root = mirrorEl.querySelector('.sm-mirror') as HTMLElement
     expect(root.style.display).not.toBe('none')
+    expect(getComputedStyle(root).display).not.toBe('none') // computed, not just the inline prop
+    mirrorEl.remove()
+  })
+
+  it('the contact section carries a heading, like the division sections (spec §10)', () => {
+    const mirrorEl = document.createElement('main')
+    new MirrorLayer(mirrorEl)
+    const headings = [...mirrorEl.querySelectorAll('.sm-mirror section h2')].map((h) => h.textContent)
+    expect(headings).toContain('Contact')
   })
 })

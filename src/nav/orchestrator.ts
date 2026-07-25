@@ -163,6 +163,10 @@ export class Orchestrator {
   /** True once the visitor has navigated at all — flips FORM 06's title from the
    * wordmark+manifesto home reveal to "Make With Us" (spec §2). Runtime only. */
   private _hasNavigatedAway = false
+  /** Set on a first-visit home arrival; the teaching chevron + pre-tension nudge fire at
+   * the arrival LOCK (spec §9 ~t=2.3s), not the moment arrive() is called. Cleared if the
+   * visitor engages (nav / swipe / ghost-select) before the assembly seats. */
+  private _pendingTeach = false
   /** A return visitor (localStorage) gets the compressed 0.9s assembly, no teaching
    * (spec §9). Read once at construction; the visited flag is set on first arrival. */
   private readonly returning: boolean
@@ -285,6 +289,15 @@ export class Orchestrator {
           this.ring.setOpacityState(this.state.isSheetOpen ? 'sheet' : 'idle')
           this.vibrate(NAV.hapticLockMs)
           this.hooks?.onFormChange?.(targetIndex)
+          // Teaching beat (spec §9): ONLY after the SIGNATURE assembly seats, and only if
+          // the visitor has not already engaged — the chevron rises + a 10% pre-tension
+          // nudge toward Form 01 settles back. Deferred from arrive() so it lands at the
+          // post-lock ~t=2.3s beat, not ~0.4s into the fly-in before input arms (T5 R1).
+          if (this._pendingTeach && targetIndex === 6 && !this._hasNavigatedAway) {
+            this._pendingTeach = false
+            this.hooks?.onTeach?.()
+            this.fireTeachNudge()
+          }
         },
       },
     })
@@ -410,7 +423,10 @@ export class Orchestrator {
     const arrivalDurationMs = returning ? ARRIVAL.returnAssemblyMs : FEEL.arrivalAssemblyMs
     this.choreo.morphTo(sig.transforms, { targetIndex: 6, direction: 1, mode: 'arrival', arrivalDurationMs })
     this.current = 6
-    if (!returning && !this.reducedMotion) this.hooks?.onTeach?.()
+    // The chevron + pre-tension nudge are DEFERRED to the arrival lock (onLock), not
+    // fired here — otherwise they play ~0.4s into the fly-in, before input even arms
+    // (spec §9 puts the teaching beat at the post-lock ~t=2.3s; T5 review R1).
+    this._pendingTeach = !returning && !this.reducedMotion
   }
 
   /** Set the localStorage "visited" flag so the NEXT visit compresses (spec §9). */
@@ -425,10 +441,21 @@ export class Orchestrator {
    * choreography).
    */
   arriveOnForm(index: number): void {
+    // A deep-link visit still counts as a visit — mark it so the NEXT home visit also
+    // compresses (spec §9/§10). Without this a linked first visit left the full 1.4s
+    // assembly armed for later (T5 review R1 minor).
+    this.markVisited()
     this.seatForm(index)
     if (this.reducedMotion) return
     const layout = layoutForForm(FORMS[(((index - 1) % 6) + 6) % 6]!.id)
-    this.choreo.morphTo(layout.transforms, { targetIndex: index, direction: 1, mode: 'arrival' })
+    // Deep links land on a COMPRESSED assembly (spec §10 "compressed arrival"), not the
+    // full 1.4s first-visit envelope.
+    this.choreo.morphTo(layout.transforms, {
+      targetIndex: index,
+      direction: 1,
+      mode: 'arrival',
+      arrivalDurationMs: ARRIVAL.returnAssemblyMs,
+    })
     this.current = index
   }
 
@@ -447,7 +474,13 @@ export class Orchestrator {
    */
   navTo(target: number, modeOverride?: MorphMode): void {
     if (target === this.current && !this.choreo.isMorphing) return
-    this._hasNavigatedAway = true // FORM 06 now titles "Make With Us" on return (spec §2)
+    // Only a move to a DIFFERENT form counts as navigating away. A same-form re-target
+    // mid-assembly (e.g. tapping ring-tick 06 during the arrival) must NOT flip FORM 06's
+    // home title to "Make With Us" without the visitor ever leaving 06 (spec §2; T5 R1).
+    if (target !== this.current) {
+      this._hasNavigatedAway = true // FORM 06 now titles "Make With Us" on return (spec §2)
+      this._pendingTeach = false // the visitor engaged — cancel the pending teaching beat
+    }
     // A nav away from a focused ORRERY satellite unfocuses it (restore the seated pose,
     // full core, orbit colliders) so the morph starts from the ORRERY baseline.
     if (this.focusedSatellite !== null) this.completeUnfocus()
@@ -567,6 +600,7 @@ export class Orchestrator {
 
   private commitScrub(): void {
     this._hasNavigatedAway = true
+    this._pendingTeach = false // the visitor swiped — cancel the pending teaching beat
     this.choreo.commit()
     if (this.state.isSheetOpen) this.state.reformInSheet(this.scrubTarget)
     else this.state.navigate(this.scrubTarget)
@@ -646,6 +680,7 @@ export class Orchestrator {
       return
     }
     this._hasNavigatedAway = true
+    this._pendingTeach = false // the visitor engaged — cancel the pending teaching beat
     const from = this.bench.stationLocal(this.current)
     this.streamFromX = from.x
     this.streamFromY = from.y
@@ -874,6 +909,13 @@ export class Orchestrator {
   }
 
   private routeObjectTap(): void {
+    // A tap on the object raised ABOVE an open sheet dismisses it — "tap above dismisses"
+    // (spec §5 sheet row) covers the object floating over the sheet, not only the bare
+    // background (T5 review R1 minor).
+    if (this.state.isSheetOpen) {
+      this.closeSheet()
+      return
+    }
     // Any assembly/morph in flight — nav 'morphing' OR the vestigial-idle ARRIVAL
     // assembly (nav stays 'idle' through it) — gates the tap by morph progress
     // (spec §5, §9). A raw nav-mode check let a tap at t≈0.3s open the sheet over a
@@ -1108,6 +1150,26 @@ export class Orchestrator {
       IDLE.invitationPeakProgress,
     )
     this.ring.nudge(IDLE.invitationRingDeg, 1)
+    this.choreo.refund(IDLE.invitationSettleMs)
+    this.ring.refund(IDLE.invitationSettleMs)
+  }
+
+  /**
+   * The arrival TEACHING beat (spec §9): a 10% pre-tension nudge toward Form 01 that
+   * settles back "while a slim chevron rises" — zero tutorial copy. Reuses the same
+   * scrub cap-override + refund machinery as the idle invitation, at the pre-tension cap
+   * (10%) rather than the invitation's 15%. Fired once, at the first-visit arrival lock.
+   */
+  private fireTeachNudge(): void {
+    const nextIdx = (this.current % 6) + 1 // from SIGNATURE (06) → Form 01
+    const next = layoutForForm(FORMS[nextIdx - 1]!.id)
+    this.choreo.scrub(
+      FEEL.preTensionMaxProgress,
+      next.transforms,
+      { targetIndex: nextIdx, direction: 1 },
+      FEEL.preTensionMaxProgress,
+    )
+    this.ring.scrub(FEEL.preTensionMaxProgress, 1)
     this.choreo.refund(IDLE.invitationSettleMs)
     this.ring.refund(IDLE.invitationSettleMs)
   }
