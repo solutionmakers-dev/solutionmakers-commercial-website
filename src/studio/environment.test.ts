@@ -38,6 +38,23 @@ describe('StudioEnvironment — 4-layer studio (spec §3)', () => {
     expect(orders.floor!).toBeLessThan(orders.seamGlow!)
   })
 
+  it('depth-tests the floor-band layers so the object is never painted over (T2 review R2)', () => {
+    // Regression guard: the floor-band quads are transparent and render AFTER the
+    // opaque artifact; without depthTest they erased the object's lower ~20%
+    // (plinth / trail). Depth testing lets the nearer, depth-writing artifact
+    // occlude them. The backdrop and additive wall detail stay depth-untested.
+    const env = new StudioEnvironment()
+    const mat = (layer: keyof StudioEnvironment) =>
+      (env[layer] as unknown as { material: ShaderMaterial }).material
+    for (const layer of ['floor', 'floorMirror', 'contactShadow', 'seamGlow'] as const) {
+      expect(mat(layer).depthTest, `${layer} must be depth-tested`).toBe(true)
+      expect(mat(layer).depthWrite, `${layer} must not write depth`).toBe(false)
+    }
+    for (const layer of ['backdrop', 'panelLines', 'presenceHalo'] as const) {
+      expect(mat(layer).depthTest, `${layer} always paints`).toBe(false)
+    }
+  })
+
   it('encodes the exact spec product light rig (2 directional + hemi + point)', () => {
     const env = new StudioEnvironment()
     const lights = env.lights.children

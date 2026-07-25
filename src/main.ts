@@ -42,7 +42,7 @@ function boot(canvas: HTMLCanvasElement): void {
   scene.add(env.root, env.lights)
   env.applyEnvironment(renderer, scene)
 
-  // — The real artifact: 8 instanced meshes, 70 parts (spec §1, §2, §3) —
+  // — The real artifact: 9 instanced meshes, 70 parts (spec §1, §2, §3) —
   const artifact = buildArtifact()
   scene.add(artifact.root)
 

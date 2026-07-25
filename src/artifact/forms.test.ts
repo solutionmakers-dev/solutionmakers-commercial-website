@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Quaternion, Vector3 } from 'three'
 import { INK_DROP_PART_ID, PART_COUNT, PARTS } from './parts'
 import {
   FORM_LAYOUTS,
@@ -273,6 +274,36 @@ describe('S-path sampler — the SIGNATURE spine (spec §2 §7)', () => {
     // the middle bows away from the straight top→bottom chord (curvature = an S)
     const chordX = top.x + (bot.x - top.x) * 0.5
     expect(Math.abs(mid.x - chordX)).toBeGreaterThan(0.05)
+  })
+})
+
+describe('CORTEX lattice struts are deduped (spec §2, T2 review R2)', () => {
+  // Reconstruct a strut's world endpoints from its TRS: the ROD/SPAR geometry is a
+  // unit-length bar along +Z centred on the origin, so scale.z is the gap length
+  // and the rotation aims +Z along the edge. Endpoints = mid ± dir·(scale.z/2),
+  // which recover the two node positions the strut spans.
+  const ZAXIS = new Vector3(0, 0, 1)
+  function edgeKeyOf(t: (typeof FORM_LAYOUTS)[number]['transforms'][number]): string {
+    const q = new Quaternion(t.q[0], t.q[1], t.q[2], t.q[3])
+    const dir = ZAXIS.clone().applyQuaternion(q).multiplyScalar(t.s[2] * 0.5)
+    const mid = new Vector3(t.p[0], t.p[1], t.p[2])
+    const e1 = mid.clone().sub(dir)
+    const e2 = mid.clone().add(dir)
+    const r = (v: Vector3) => `${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}`
+    const k1 = r(e1)
+    const k2 = r(e2)
+    return k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`
+  }
+
+  it('authors 28 geometrically-distinct rod+spar edges — zero coincident placements', () => {
+    const cortex = FORM_LAYOUT_BY_ID.ai!
+    const strutParts = PARTS.filter((p) => p.kind === 'ROD' || p.kind === 'SPAR')
+    expect(strutParts).toHaveLength(28)
+    const edges = new Set<string>()
+    for (const part of strutParts) edges.add(edgeKeyOf(cortex.transforms[part.id]!))
+    // Round 1 shipped only 18 distinct edges (10 duplicates: mutually-nearest rod
+    // pairs + spars landing on rods). The dedup must recover all 28.
+    expect(edges.size).toBe(28)
   })
 })
 

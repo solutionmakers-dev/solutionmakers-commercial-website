@@ -5,8 +5,13 @@
  * design studio the artifact is held in — four screen-space background layers +
  * a product light rig + a neutral PMREM. It is NEVER outer space.
  *
- * Background layers (all screen-space quads fitted to the frustum at the wall
- * depth, drawn before the object via negative renderOrder, depthTest off):
+ * Background layers (screen-space quads fitted to the frustum at the wall depth,
+ * drawn behind the object via negative renderOrder). The floor-band layers
+ * (floor / floorMirror / contactShadow / seamGlow) are DEPTH-TESTED so the opaque
+ * artifact — nearer and depth-writing — occludes them: without this they render in
+ * the transparent pass AFTER the object and paint over its lower ~20% (T2 review
+ * R2). The full-screen backdrop and the additive wall detail (panelLines /
+ * presenceHalo, meant to sit behind the silhouette) keep depthTest off.
  *   1. backdrop      — radial gradient wall (core→mid→edge), the ≥#0A0C0E floor
  *   2. floor         — cyclorama band below 78% screen height (near→far)
  *      seamGlow      — wall/floor seam glow line
@@ -101,7 +106,7 @@ export class StudioEnvironment {
     this.lights.name = 'lightRig'
 
     // — Layer 1: backdrop gradient wall —
-    this.backdrop = this.makeLayer('backdrop', -60, false, /* glsl */ `
+    this.backdrop = this.makeLayer('backdrop', -60, false, false, /* glsl */ `
       varying vec2 vUv;
       uniform vec3 uCore; uniform vec3 uMid; uniform vec3 uEdge;
       uniform vec2 uCenter; uniform float uMidStop; uniform float uAspect; uniform float uMaxR;
@@ -124,7 +129,7 @@ export class StudioEnvironment {
     }, false)
 
     // — Layer 3 (drawn early, behind object): engraved panel lines —
-    this.panelLines = this.makeLayer('panelLines', -58, true, /* glsl */ `
+    this.panelLines = this.makeLayer('panelLines', -58, true, false, /* glsl */ `
       varying vec2 vUv;
       uniform vec3 uColor; uniform float uOpacity; uniform vec2 uTilt; uniform float uSeamY;
       void main() {
@@ -144,7 +149,7 @@ export class StudioEnvironment {
     }, AdditiveBlending)
 
     // — Layer 3: presence halo (accent wash behind the silhouette) —
-    this.presenceHalo = this.makeLayer('presenceHalo', -56, true, /* glsl */ `
+    this.presenceHalo = this.makeLayer('presenceHalo', -56, true, false, /* glsl */ `
       varying vec2 vUv;
       uniform vec3 uAccent; uniform vec2 uCenter; uniform float uRadius; uniform float uAspect; uniform float uOpacity;
       void main() {
@@ -162,7 +167,7 @@ export class StudioEnvironment {
     }, AdditiveBlending)
 
     // — Layer 2: cyclorama floor band —
-    this.floor = this.makeLayer('floor', -50, true, /* glsl */ `
+    this.floor = this.makeLayer('floor', -50, true, true, /* glsl */ `
       varying vec2 vUv;
       uniform vec3 uNear; uniform vec3 uFar; uniform float uSeamY;
       void main() {
@@ -178,7 +183,7 @@ export class StudioEnvironment {
     }, false)
 
     // — Layer 2: mirrored floor hint (killed on low tier) —
-    this.floorMirror = this.makeLayer('floorMirror', -48, true, /* glsl */ `
+    this.floorMirror = this.makeLayer('floorMirror', -48, true, true, /* glsl */ `
       varying vec2 vUv;
       uniform vec3 uAccent; uniform float uSeamY; uniform float uOpacity; uniform vec2 uCenter;
       void main() {
@@ -195,7 +200,7 @@ export class StudioEnvironment {
     }, AdditiveBlending)
 
     // — Layer 2: baked contact-shadow blob —
-    this.contactShadow = this.makeLayer('contactShadow', -44, true, /* glsl */ `
+    this.contactShadow = this.makeLayer('contactShadow', -44, true, true, /* glsl */ `
       varying vec2 vUv;
       uniform vec2 uCenter; uniform vec2 uRadius; uniform float uOpacity;
       void main() {
@@ -211,7 +216,7 @@ export class StudioEnvironment {
     }, false)
 
     // — Layer 2: wall/floor seam glow line —
-    this.seamGlow = this.makeLayer('seamGlow', -46, true, /* glsl */ `
+    this.seamGlow = this.makeLayer('seamGlow', -46, true, true, /* glsl */ `
       varying vec2 vUv;
       uniform vec3 uColor; uniform float uSeamY; uniform float uOpacity;
       void main() {
@@ -263,6 +268,7 @@ export class StudioEnvironment {
     name: string,
     renderOrder: number,
     transparent: boolean,
+    depthTest: boolean,
     fragmentShader: string,
     uniforms: Record<string, { value: unknown }>,
     blending: Blending | false,
@@ -272,7 +278,9 @@ export class StudioEnvironment {
       vertexShader: VERTEX,
       fragmentShader,
       transparent,
-      depthTest: false,
+      // Depth-tested floor-band layers let the nearer opaque artifact occlude them
+      // (T2 review R2); wall/backdrop layers pass false and always paint.
+      depthTest,
       depthWrite: false,
       toneMapped: true,
     })

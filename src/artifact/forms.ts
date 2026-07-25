@@ -467,37 +467,44 @@ function layoutCortex(): FormLayout {
   const nodePos: Vec3[] = NODES.map((_, i) => fibSphere(i, NODES.length, R))
   NODES.forEach((n, i) => place(T, n, nodePos[i]!, qId()))
 
-  // 16 rod synapses linking each node to its NEAREST neighbour — short edges that
-  // hug the geodesic shell so the lattice reads as a sphere, not a centre tangle.
-  RODS.forEach((rod, i) => {
-    const ai = i % NODES.length
-    const a = nodePos[ai]!
-    let best = -1
-    let bestD = Infinity
-    for (let j = 0; j < nodePos.length; j++) {
-      if (j === ai) continue
-      const nj = nodePos[j]!
-      const d = (a[0] - nj[0]) ** 2 + (a[1] - nj[1]) ** 2 + (a[2] - nj[2]) ** 2
-      if (d < bestD) {
-        bestD = d
-        best = j
-      }
-    }
-    strut(T, rod, a, nodePos[best]!)
-  })
-
-  // 12 spars as a SECOND-ORDER lattice — each links a shell node to its 2nd-
-  // nearest neighbour, adding shell-hugging cross-struts so the sphere reads as a
-  // built geodesic lattice (previously these 12 spars were unauthored and piled
-  // coincident at the origin as the central white tangle).
-  SPARS.forEach((spar, i) => {
-    const ai = i % NODES.length
+  // DEDUPED lattice edges (T2 review R2). Linking each node to its nearest for
+  // rods and 2nd-nearest for spars produced ~10 coincident duplicate struts:
+  // mutually-nearest node pairs get authored twice, and a spar can land exactly on
+  // a rod. A shared used-edge set fixes it — each strut takes the node's nearest
+  // UNUSED neighbour, so all 28 (16 rods + 12 spars) are geometrically distinct.
+  const usedEdges = new Set<string>()
+  const edgeKey = (x: number, y: number): string => (x < y ? `${x}-${y}` : `${y}-${x}`)
+  const linkNearestUnused = (ai: number): number => {
     const a = nodePos[ai]!
     const ranked = nodePos
       .map((nj, j) => ({ j, d: (a[0] - nj[0]) ** 2 + (a[1] - nj[1]) ** 2 + (a[2] - nj[2]) ** 2 }))
       .filter((o) => o.j !== ai)
       .sort((x, y) => x.d - y.d)
-    strut(T, spar, a, nodePos[ranked[1]!.j]!) // 2nd nearest (nearest already carries a rod)
+    for (const { j } of ranked) {
+      const k = edgeKey(ai, j)
+      if (!usedEdges.has(k)) {
+        usedEdges.add(k)
+        return j
+      }
+    }
+    return ranked[0]!.j // unreachable for 16 nodes / 28 edges; keeps a defined result
+  }
+
+  // 16 rod synapses: each node → its nearest unused neighbour — short edges that
+  // hug the geodesic shell so the lattice reads as a sphere, not a centre tangle.
+  RODS.forEach((rod, i) => {
+    const ai = i % NODES.length
+    strut(T, rod, nodePos[ai]!, nodePos[linkNearestUnused(ai)]!)
+  })
+
+  // 12 spars as a SECOND-ORDER lattice — each node → its next nearest unused
+  // neighbour (its nearest is already carrying a rod), adding shell-hugging cross-
+  // struts so the sphere reads as a built geodesic lattice. (Previously these 12
+  // spars were unauthored and piled coincident at the origin as the central white
+  // tangle; the dedup also removes the residual rod/spar coincidences.)
+  SPARS.forEach((spar, i) => {
+    const ai = i % NODES.length
+    strut(T, spar, nodePos[ai]!, nodePos[linkNearestUnused(ai)]!)
   })
 
   // 3 large vanes as outer skull-plates, tangent to the sphere.

@@ -24,8 +24,9 @@
  * mutated, never recreated).
  *
  * Draw-call budget (spec §11, ≤20): parts are instanced grouped by
- * (geometry × family) — 8 InstancedMeshes here — plus the ring + backdrop + floor
- * from the studio env. `ARTIFACT_MESH_KEYS.length` pins the count.
+ * (geometry × family), with the ink-drop split into its own NODE-Cink mesh — 9
+ * InstancedMeshes here — plus the 7 studio-env layers (16 scene meshes total) and
+ * the 2 emissive bloom re-renders (still ≤20). `ARTIFACT_MESH_KEYS.length` pins it.
  *
  * WebGL-boot note (v1 lesson): geometry/material/InstancedMesh construction is
  * pure Three data — no GL context — so it is importable and tested directly under
@@ -75,7 +76,7 @@ export interface PartDef {
 // ------------------------------------------------------------------ //
 //
 // Counts:  VANE 18 (6 L / 6 M / 6 S) · SPAR 12 · ROD 16 · RING 8 (2 L / 3 M / 3 S) · NODE 16
-// Family:  A 49 (~70%) · B 17 (~24%) · C 4 (~6%)   → all instanced, ≤8 meshes
+// Family:  A 49 (~70%) · B 17 (~24%) · C 4 (~6%)   → all instanced, 9 meshes (≤20)
 // Tier:    T0 10 (chassis) · T1 25 (mechanism) · T2 35 (dress)
 //
 // Ids are assigned in registry order; the generator below is fully deterministic
@@ -492,7 +493,8 @@ const _q = new Quaternion()
 const _s = new Vector3()
 
 /**
- * Build the instanced artifact: 5 geometries × the families present = 8 meshes.
+ * Build the instanced artifact: 5 geometries × the families present = 9 meshes
+ * (the ink-drop NODE-Cink is split from the shared NODE-C accent seam).
  * Each part occupies one instance slot in its (kind,family) mesh. Needs no GL
  * context to construct (pure Three data) — only rendering does.
  */
