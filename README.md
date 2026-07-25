@@ -1,44 +1,44 @@
-# Solution Makers — The Solution Space
+# Solution Makers — THE ARTIFACT
 
-Mobile-first, immersive 3D commercial website for **Solution Makers** (IT consulting, software products, AI systems, hardware innovation, multi-domain R&D). The site is a navigable space, not pages: you fly through a dark nebula with your finger; divisions are 3D stations along the path; the only "menu" is a pinch-out constellation map.
+Mobile-first, immersive 3D commercial website for **Solution Makers** (IT consulting, software products, AI systems, hardware innovation, multi-domain R&D). The site is one precision-machined kinetic object held in your hand: ~70 instanced metal parts derived from the S-logo that **reconfigure between six forms**, one per division. Swiping doesn't scroll a page — it makes the machine rebuild itself. There are no menus; a diegetic watch-bezel ring around the object is the only persistent navigation, and pinch-out opens "The Bench," a schematic map of all six forms.
 
 **Live:** https://solutionmakers-dev.github.io/solutionmakers-commercial-website/
 
 ## Stack
 
-Vite 8 · TypeScript (strict) · three.js (vanilla, no framework) · vitest · Playwright. Static build, no backend. ~177 KB gz JS total.
+Vite 8 · TypeScript (strict) · three.js (vanilla, no framework) · vitest · Playwright. Static build, no backend. ~180 KB gz JS total; hero scene 19 draw calls.
 
 ## Commands
 
 ```bash
 pnpm dev        # dev server (host-exposed)
 pnpm test       # unit suite (vitest, src/**)
-pnpm e2e        # Playwright e2e (mobile + desktop projects; needs chromium installed)
+pnpm e2e        # Playwright e2e (definitive runs: --workers=1; needs chromium)
 pnpm typecheck  # tsc --noEmit
 pnpm build      # production build to dist/
-pnpm trace      # regenerate src/assets/logo-mark.svg from logo-src.png (potrace)
 ```
 
 ## How it's organized
 
 ```
 src/
-  core/      renderer (WebGL, DPR, resize), loop, adaptive quality tiers, bloom post
-  nav/       gestures (Pointer Events), navState (mode machine), cameraRig (spline,
-             inertia, dive/map/warp tweens), deepLink, orchestrator (wires everything)
-  world/     environment (void, dust, light cone), logoHero (extruded chrome mark),
-             stations/ (6 division motifs), constellation (map mode)
-  ui/        hud (dots, orb, wordmark), panels (glass sheets), intro (arrival)
+  feel/      constants.ts — EVERY tuning number (values + ranges), pinned by tests
+  core/      renderer (ACES, DPR, resize), adaptive quality tiers, post chain
+             (selective bloom, grain/vignette, luminance floor)
+  studio/    the lit room: 4-layer background, 4-light product rig, PMREM env
+  artifact/  parts (5 instanced geometries, 70-part registry), forms (6 layouts),
+             choreographer (staggered rigid morphs, re-target, scrub), idle
+             (5-layer living machine), ring (diegetic bezel indicator)
+  nav/       gestures (Pointer Events, axis-lock), state machine, orchestrator
+  overview/  "The Bench" — S-curve schematic map, part-streaming jumps
+  ui/        bottom sheets, title/numeral type layer, a11y mirror
   content/   content.ts — single source of truth for ALL copy
-  a11y/      semantic mirror (SEO/screen readers), reduced-motion
-e2e/         committed Playwright suite (11 scenarios × 2 viewports)
-docs/        design spec, implementation plan, HANDOFF.md
+e2e/         Playwright suite (21 scenarios; incremental CDP touch only)
+docs/        binding design spec (2026-07-25) + HANDOFF.md (read first)
 ```
 
-**Interaction model:** drag/wheel = travel along the path · tap station = dive (glass panel) · pinch-out = constellation map, tap node = warp · orb button = map/close · deep links `#consulting … #contact` · tilt/mouse parallax.
+**Interaction model:** swipe ↑/↓ = next/previous form (≤10% pre-tension scrub, then a committed machined morph) · horizontal drag = rotate with flywheel inertia · tap = division sheet · ring-tick tap = jump · pinch-out = Bench map · tilt = parallax · wheel/keyboard on desktop · deep links `#/consulting … #/contact`, `#/overview`.
 
-Deploys automatically to GitHub Pages on every push to `main` (`.github/workflows/deploy-pages.yml`).
+The six forms: **COMPASS** (Consulting) · **STACK** (Software) · **CORTEX** (AI) · **TURBINE** (Hardware) · **ORRERY** (R&D + 4 venture satellites) · **SIGNATURE** (the monogram itself — home + contact).
 
-Search `EDIT-ME` for business values pending real data (contact email, LinkedIn URL, final domain og tags).
-
-See **docs/HANDOFF.md** for architecture decisions, verification status, and the forward backlog.
+Deploys automatically to GitHub Pages on every push to `main` (`.github/workflows/deploy-pages.yml`). See `docs/HANDOFF.md` for verified status, sharp edges, and backlog.
