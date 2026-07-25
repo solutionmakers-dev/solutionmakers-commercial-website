@@ -1,98 +1,98 @@
-export type Tier = 0 | 1 | 2
+/**
+ * Adaptive quality — fps-sampled tiers 0/1/2 with hysteresis (spec §11).
+ *
+ * Tier 2 is full quality; as sustained fps falls the tier drops and the render
+ * pipeline sheds cost in this order (encoded in FEEL QUALITY.tiers):
+ *   DPR → grain → floor mirror hint → bloom.
+ *
+ * Hysteresis is two-fold and prevents tier flapping:
+ *   1. a gap between downshiftFps and upshiftFps (a value between the two does
+ *      nothing);
+ *   2. a cooldown + full-window refill after every change, so a decision is only
+ *      ever made on a settled, freshly-sampled window.
+ *
+ * Zero per-frame allocation: the frame-delta window is a preallocated ring with
+ * a running sum; `settings` returns the shared frozen tier record, never a new
+ * object.
+ */
+import { QUALITY, type QualityTier, type QualityTierSettings } from '../feel/constants'
 
-export interface TierConfig {
-  dprScale: number
-  particleScale: number
-  bloom: boolean
-}
-
-export const TIERS: Record<Tier, TierConfig> = {
-  0: { dprScale: 0.6, particleScale: 0.35, bloom: false },
-  1: { dprScale: 0.8, particleScale: 0.7, bloom: true },
-  2: { dprScale: 1, particleScale: 1, bloom: true },
-}
-
-const ROLLING_WINDOW = 60
-const SLOW_FPS = 45
-const FAST_FPS = 55
-const SLOW_FRAMES_TO_STEP_DOWN = 90
-const FAST_FRAMES_TO_STEP_UP = 300
-const COOLDOWN_S = 3
-
-/** Isolated so the UA/DPR sniffing stays in one readable place. */
-function isMobileUA(ua: string): boolean {
-  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua)
-}
-
-/** Starting tier: 2, unless it's a high-DPR mobile device, then 1. */
-export function detectInitialTier(): Tier {
-  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : undefined
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
-  if (dpr !== undefined && dpr > 2.5 && isMobileUA(ua)) return 1
-  return 2
-}
-
-function defaultNow(): number {
-  return (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000
+export interface QualityManagerOptions {
+  /** Tier to boot at (default QUALITY.startTier). */
+  startTier?: QualityTier
+  /** Fired once per tier change with the new tier + its settings. */
+  onChange?: (tier: QualityTier, settings: QualityTierSettings) => void
 }
 
 export class QualityManager {
-  tier: Tier
+  private _tier: QualityTier
+  private readonly onChange?: (tier: QualityTier, settings: QualityTierSettings) => void
 
-  private readonly nowFn: () => number
-  private buffer: number[] = []
-  private consecutiveSlow = 0
-  private consecutiveFast = 0
-  private lastChangeAt: number
-  private readonly listeners: Array<(t: Tier) => void> = []
+  // Ring buffer of frame deltas (ms) with a running sum — no per-frame alloc.
+  private readonly buf: Float64Array
+  private readonly window: number
+  private idx = 0
+  private count = 0
+  private sum = 0
+  private cooldownMs = 0
 
-  constructor(nowFn?: () => number) {
-    this.nowFn = nowFn ?? defaultNow
-    this.tier = detectInitialTier()
-    // Seed in the past so the cooldown never gates the very first tier transition —
-    // cooldown only applies BETWEEN changes, per spec.
-    this.lastChangeAt = this.nowFn() - COOLDOWN_S
+  constructor(opts: QualityManagerOptions = {}) {
+    this._tier = opts.startTier ?? (QUALITY.startTier as QualityTier)
+    this.onChange = opts.onChange
+    this.window = QUALITY.sampleWindowFrames
+    this.buf = new Float64Array(this.window)
   }
 
-  sample(dt: number): void {
-    this.buffer.push(dt)
-    if (this.buffer.length > ROLLING_WINDOW) this.buffer.shift()
-
-    const avgDt = this.buffer.reduce((sum, v) => sum + v, 0) / this.buffer.length
-    const fps = 1 / Math.max(avgDt, 1e-6)
-
-    if (fps < SLOW_FPS) {
-      this.consecutiveSlow++
-      this.consecutiveFast = 0
-    } else if (fps > FAST_FPS) {
-      this.consecutiveFast++
-      this.consecutiveSlow = 0
-    } else {
-      this.consecutiveSlow = 0
-      this.consecutiveFast = 0
-    }
-
-    const now = this.nowFn()
-    // Tiny epsilon guards against float-accumulation drift landing a hair under the boundary.
-    const cooldownElapsed = now - this.lastChangeAt >= COOLDOWN_S - 1e-6
-
-    if (this.consecutiveSlow >= SLOW_FRAMES_TO_STEP_DOWN && this.tier > 0 && cooldownElapsed) {
-      this.applyTier((this.tier - 1) as Tier, now)
-    } else if (this.consecutiveFast >= FAST_FRAMES_TO_STEP_UP && this.tier < 2 && cooldownElapsed) {
-      this.applyTier((this.tier + 1) as Tier, now)
-    }
+  get tier(): QualityTier {
+    return this._tier
   }
 
-  onChange(cb: (t: Tier) => void): void {
-    this.listeners.push(cb)
+  /** The active tier's render settings (shared frozen record — do not mutate). */
+  get settings(): QualityTierSettings {
+    return QUALITY.tiers[this._tier]
   }
 
-  private applyTier(next: Tier, now: number): void {
-    this.tier = next
-    this.lastChangeAt = now
-    this.buffer = []
-    this.consecutiveSlow = 0
-    this.consecutiveFast = 0
-    for (const cb of this.listeners) cb(next)
+  /** DPR to actually use: device ratio bounded by the global cap and the tier cap. */
+  effectiveDpr(deviceDpr: number, maxPixelRatio: number): number {
+    return Math.min(deviceDpr, maxPixelRatio, this.settings.dprCap)
+  }
+
+  /**
+   * Feed one frame delta (ms). Returns true iff the tier changed this frame.
+   * Call exactly once per rendered frame.
+   */
+  sample(dtMs: number): boolean {
+    if (this.cooldownMs > 0) this.cooldownMs = Math.max(0, this.cooldownMs - dtMs)
+
+    // Running-sum ring update.
+    this.sum += dtMs - this.buf[this.idx]!
+    this.buf[this.idx] = dtMs
+    this.idx = (this.idx + 1) % this.window
+    if (this.count < this.window) this.count++
+
+    // Only decide on a full, settled window.
+    if (this.count < this.window || this.cooldownMs > 0) return false
+
+    const avgDt = this.sum / this.window
+    const fps = avgDt > 0 ? 1000 / avgDt : Infinity
+
+    let next: QualityTier = this._tier
+    if (fps < QUALITY.downshiftFps && this._tier > 0) next = (this._tier - 1) as QualityTier
+    else if (fps > QUALITY.upshiftFps && this._tier < 2) next = (this._tier + 1) as QualityTier
+
+    if (next === this._tier) return false
+
+    this._tier = next
+    this.cooldownMs = QUALITY.changeCooldownMs
+    this.resetWindow()
+    this.onChange?.(next, this.settings)
+    return true
+  }
+
+  private resetWindow(): void {
+    this.buf.fill(0)
+    this.idx = 0
+    this.count = 0
+    this.sum = 0
   }
 }

@@ -1,87 +1,58 @@
-# Handoff Report — The Solution Space
+# Handoff Report — THE ARTIFACT (v2)
 
-_Written 2026-07-05 at project completion, for the next session/model continuing this work. Everything below is verified fact, not aspiration._
+_Rewritten 2026-07-26 at v2 completion. v1 ("The Solution Space") was rejected by the founder and razed on 2026-07-25; its handoff lives in git history (`git show 0ce48a6:docs/HANDOFF.md`). Everything below is verified fact._
 
 ## 1. Where things stand
 
-The site is **finished per the v1 spec, merged to `main`, and live** at
+v2 is **finished per the binding spec, merged to `main`, and live** at
 https://solutionmakers-dev.github.io/solutionmakers-commercial-website/
 
-- Repo: `solutionmakers-dev/solutionmakers-commercial-website` (public; `gh` CLI on this machine is authenticated as `solutionmakers-dev`).
-- Verification at merge: **206/206 unit tests, 22/22 Playwright e2e (iPhone-class touch viewport + desktop), typecheck and production build green**. Bundle ≈ 177 KB gz (budget was 500).
-- Auto-deploy: pushes to `main` run test → typecheck → build → GitHub Pages (`.github/workflows/deploy-pages.yml`). The `github-pages` environment allows branches `feature/solution-space` and `main` (this was a 2-second-failure gotcha: GitHub locks the environment to the first deploying branch; fix was a deployment-branch-policy entry).
-- The remote `feature/solution-space` branch still exists as history; local copy was deleted after merge.
+- Repo `solutionmakers-dev/solutionmakers-commercial-website` (public; `gh` authenticated as `solutionmakers-dev`).
+- Verification at merge: **300 unit tests, 21 Playwright e2e green serially** (mobile incremental-touch + desktop), typecheck + build green. Bundle ≈ **180 KB gz** (budget 500). Hero scene: 19 draw calls / 32.6k tris.
+- A 65s human-paced real-GPU session recording + 24-frame contact sheet were reviewed by the controller before merge (zero dead-black frames — the v1 failure mode is structurally dead).
+- Auto-deploy: push to `main` → test → typecheck → build → GitHub Pages (`.github/workflows/deploy-pages.yml`, unchanged from v1).
 
-## 2. Documents that govern the project
+## 2. What v2 is
 
-- `docs/superpowers/specs/2026-07-02-solution-space-design.md` — the binding design spec (journey, interaction table, aesthetic, budgets).
-- `docs/superpowers/plans/2026-07-02-solution-space.md` — the 16-task implementation plan the build followed.
-- `.superpowers/sdd/progress.md` — the build ledger (gitignored, local-only): per-task commits, review outcomes, adjudications. If absent, `git log` tells the same story — every task is one `feat:`/`fix:` commit with reviews enforced between.
+**One machined kinetic artifact** (~70 rigid parts, 5 instanced geometries derived from the S-logo's crescent "feather") that fills the portrait frame and **reconfigures between six forms** — COMPASS/Consulting, STACK/Software, CORTEX/AI, TURBINE/Hardware, ORRERY/R&D (4 venture satellites), SIGNATURE/Home+Contact (the monogram itself). Morphs replace navigation; a diegetic watch-bezel ring is the only persistent nav UI; pinch-out opens "The Bench" (S-curve schematic map). Studio-photography environment — never a void (hard luminance floor `#0A0C0E`, clamped in the post shader).
 
-## 3. Decisions that differ from the plan's literal text (all deliberate, all reviewed)
+Binding docs: `docs/superpowers/specs/2026-07-25-artifact-design.md` (spec), `.superpowers/sdd/progress.md` (ledger: per-stage verdicts + adjudications; gitignored, local-only).
 
-| Decision | Why |
-|---|---|
-| Vite 8 (plan said "Vite 6") | npm latest at build time; spec pins no version |
-| Bloom `0.05 / 0.25 / 0.99` (plan said 0.55/0.7/0.72) | plan values blow out the ACES (exposure 0.75) display-referred chain — A/B-proven; documented in `src/core/post.ts` |
-| Logo mark height 1.0 unit (plan said 3.2) | 3.2 cannot fit a 55° fov at the 2-unit viewing distance |
-| DIVE_DISTANCE 4.4 + portrait backoff (plan said 3.4) | full motifs must read in frame during focus |
-| Station core material `#99a3ba`, rough 0.2, emissive 0.45, envInt 0.55 | plan's brighter values read as flat plastic on the dark void |
-| Logo trace plate-filter = bbox>60% **and** fillRatio>0.9 | plan's plain ">60% bbox" rule would have deleted the mark itself (its bbox is 89.6% of viewBox) |
-| `GestureController` takes pointer capture **only after a gesture starts** (10 px drag / pinch), never on pointerdown | capture-on-down swallowed real mouse clicks on panel buttons (reproduced, fixed, regression-tested in e2e with real clicks) |
-| Renderer FAR 220 (plan said 120) + map-pose portrait aspect-fit | map pose clipped half the path at 120 |
+## 3. Architecture in one paragraph
 
-## 4. Architecture in one paragraph
+`src/feel/constants.ts` holds EVERY tuning number (pinned by tests, incl. a no-stray-keys guard). `nav/gestures.ts` (Pointer Events: 10px axis-lock, capture only at lock, tap 8px/250ms, pinch, wheel accumulator+lockout) feeds `nav/state.ts` (arrival → idle(form) ⇄ morphing / sheetOpen / overview; illegal transitions = silent no-op). `nav/orchestrator.ts` composes: swipe scrub ≤10% → commit/refund into `artifact/choreographer.ts` (per-part tween pool, core-out/outside-in tier stagger, single cubic-bezier(0.2,0.8,0.15,1) easing, rotation-only 1.5° detent, mid-flight re-target queue-depth-1); `artifact/ring.ts` (bezel r 0.33u, tilt 52°) rotates in lockstep; `artifact/idle.ts` runs the 5 incommensurate idle layers; `overview/bench.ts` streams parts along the S-path between stations. `studio/environment.ts` is the 4-layer lit room + 4-light rig + static PMREM. `core/post.ts`: ACES 0.75 exposure, selective bloom 0.95/0.35/0.4 (only emissive family C on `RENDER.bloomLayer` blooms, combine factor 0.6), grain+vignette, luminance-floor clamp. All copy in `content/content.ts`; sheets/title/mirror generated from it.
 
-`GestureController` (Pointer Events → tap/drag/fling/pinch/wheel) feeds the `NavState` machine (`arrival → travel ⇄ focus`, `travel ⇄ map`) — the **single owner of mode transitions**; illegal calls are silent no-ops, which is what makes tap-during-tween/pinch-during-focus/warp-spam safe. `orchestrator.ts` is the composition root's brain: it maps nav events onto the `CameraRig` (Catmull-Rom spline travel with damped inertia + station snapping; dive/map/warp tweens that land exactly on damper targets — no pose pops), drives station activation by path distance (|Δt|<0.22, hysteresis 0.03), projects taps via raycast (station cores + R&D satellite orbiters; constellation nodes only in map mode), and syncs the DOM layer (HUD/panels/intro). All copy lives in `src/content/content.ts` — 3D stations, panels, HUD, deep links, and the a11y mirror are all generated from it. Quality tiers (0/1/2) adapt DPR/particles/bloom from live fps sampling.
+## 4. Sharp edges (read before touching)
 
-## 5. Known sharp edges (read before touching)
+- **Brightness is a coupled system** (ACES exposure × envMapIntensity × bloom threshold × combine factor). Debug ladder is in spec §3. Metal must never bloom — held structurally by the bloom layer mask, don't break it.
+- **Floor-band occlusion**: floor/seam/contact-shadow are depthTest:true + depthWrite:false transparent quads; the artifact must stay opaque + depth-writing in the same RenderPass or parts get painted over in the bottom ~20% of frame (regression test checks material flags only — re-verify visually after any render-path change).
+- **Instanced hiding**: scale ALL axes to 0. A Y-only collapse leaves degenerate boxes that rasterize as dark debris chips (shipped once; fixed in `4f93019`).
+- **touch-action**: every gesture-hosting element is `touch-action:none` (sheet content `pan-y`), `overscroll-behavior:none` on html/body — without it mobile browsers pointercancel drags (v1's fatal bug).
+- **E2E touch must use incremental moves** (12+ steps). Single-jump moves masked v1's fatal bug and an unfrozen run exposed a real v2 bug the frozen path missed: `endPinch()` once read pointer state deleted by pointerUp, so pinch-out never committed the overview. Keep both the frozen-input recognition tests AND an unfrozen real-GPU session as gates.
+- **E2E harness accommodations** (documented in `e2e/helpers.ts`): render loop frozen only during input dispatch; mobile project runs DPR1 (behaviorally inert to the CSS-pixel gesture stack; DPR3 visuals covered by screenshot gates + recording). Definitive runs are serial (`pnpm e2e --workers=1`); SwiftShader parallel runs flake.
+- The darkest-pixel audit passes by construction (post-shader clamp) — it guards the clamp, not the art. Judge art by LOOKING at frames.
+- `#mirror` uses clip-path hiding — never `display:none`. `__smE2E`/`__smForm` seams are DEV-gated and verified tree-shaken from prod.
+- vitest is scoped to `src/**`; CI runs unit+typecheck+build only (no browser).
 
-- **Scene brightness is a coupled system**: ACES exposure (renderer) × envMapIntensity (materials) × bloom threshold. Touch one, re-check the others against `public/og.jpg` (the brand-mood reference). History: the #1 art-direction failure mode was "premium dark" drifting to "bright silver plastic".
-- **The additive arrival cone flooded the frame once** (fixed at opacities 0.035/0.05) — additive DoubleSide cones are ~4 passes; treat opacity changes with care.
-- **e2e drives 3D via a dev-only seam** `window.__smE2E` in `orchestrator.ts` — `import.meta.env.DEV`-gated, tree-shaken from prod. Headless SwiftShader runs RAF slowly; helpers await camera state rather than sleeping, and snap off the panel's CSS transition (environment artifact, documented in `e2e/helpers.ts`).
-- **vitest is scoped to `src/**`** (vite.config.ts) so it never sweeps up `e2e/*.spec.ts`.
-- CI does **not** run e2e (no browser install step) — unit+typecheck+build only.
-- The mirror (`#mirror`) uses clip-path hiding (screen-reader-readable); do not switch it to `display:none`.
-
-## 6. Business placeholders (grep `EDIT-ME`)
+## 5. Business placeholders (grep `EDIT-ME`)
 
 1. Contact email `contact@solutionmakers.io` — `src/content/content.ts`.
 2. LinkedIn company slug — `src/content/content.ts`.
-3. `og:image`/`og:url` absolute URLs point at the GitHub Pages address — update on custom domain, together with the `<noscript>` block in `index.html`.
+3. `og:image`/`og:url` absolute URLs → update on custom domain (with `index.html` noscript block).
 
-## 7. Prioritized backlog (v2 candidates — none started)
+## 6. Backlog (none started)
 
-1. **Real values for §6** — minutes, then push (auto-deploys).
-2. **Custom domain** — GitHub Pages custom domain, or Cloudflare Worker (no CF auth exists on this machine yet; needs `npx wrangler login` or an API token). Update og tags after.
-3. **Real-device feel pass** — tune inertia decay (2.2/s), snap range (0.045), look gains on actual phones; constants live at the top of `cameraRig.ts`/`orchestrator.ts`.
-4. **Content depth** — case studies per station / satellite detail pages; extend `StationDef` and `PanelLayer` (both built to extend), keep all copy in content.ts.
-5. **French (spec'd as v2)** — copy deck is one file; add a locale switch + `SITE`/`STATIONS` variants.
-6. **Housekeeping** — delete remote feature branch; optionally add a CI e2e job (`pnpm exec playwright install chromium --with-deps` on ubuntu); consider disposing `RoomEnvironment` scene post-PMREM (one-time ~negligible leak, noted in review).
+1. Real values for §5, push (auto-deploys).
+2. **Real-device feel pass** — all feel constants have tuning ranges as comments in `src/feel/constants.ts`; verify 60fps on a mid-range Android (dev-GPU measurement was 28–45fps under heavy machine load — not representative).
+3. Touch-glow (spec §11) — designed, cut-safe, not implemented.
+4. Overview nameplates can cross *adjacent* ghosts (long labels, tight S-curve) — acceptable now, revisit with shorter labels or two-line wrap.
+5. SIGNATURE nib-collar reads as a loose monocle (seated but wide) — possible tighten.
+6. Custom domain (Cloudflare needs `npx wrangler login` or an API token; no CF auth on this machine).
+7. French locale (copy deck is one file).
 
-## 7b. Post-launch fix — mobile touch (2026-07-06)
+## 7. Working conventions (keep them)
 
-**Reported:** "unusable on mobile, merely navigable on desktop." **True.**
-Root cause: only `#scene` (canvas) had `touch-action: none`. The DOM overlays
-that host GestureControllers — `.sm-intro` (drag-to-enter) and `.sm-panel`
-(swipe-to-close) — were `touch-action: auto`, so a mobile browser read the
-enter-drag as page-scroll and fired `pointercancel` after the first move; the
-24px enter threshold never accumulated and visitors were stuck on the arrival
-screen. Desktop uses wheel/click (touch-action-immune), hence "merely
-navigable." Fix in `src/style.css`: `touch-action:none` on `.sm-intro` and a
-full-width `.sm-panel__handle` grab strip; `pan-y` on `.sm-panel__content` so
-it still scrolls.
-
-**Why the e2e suite missed it (the important lesson):** the mobile `enter()`
-helper did a single 60px `touchMove` — a teleport that crosses the threshold in
-one emit, before any `pointercancel`. Real fingers emit many small moves.
-`enter()` now uses an incremental `touchDrag` helper, and a mobile-only test
-("real finger drags drive entry and sheet dismissal") guards it. When adding
-touch tests, always drive **incremental** moves, never one jump.
-
-## 8. Working conventions used throughout (keep them)
-
-- TDD for logic modules; smoke tests assert real structure (counts, radii, userData), not no-throw.
-- Visual work is verified by **looking at screenshots** (Playwright → Read), iterating until it matches the presskit mood — never by assumption.
-- Per-frame code allocates nothing (scratch vectors/Float32Arrays); materials are mutated, never recreated.
-- Commit trailer: `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>` (adjust to your model).
+- Opus implements, Fable reviews/adjudicates (user directive 2026-07-25); every stage = implement → independent review → fix loop, verdicts logged in the ledger.
+- Visual work verified by LOOKING at screenshots/recordings, never by assumption; art gates score the spec §3 premium checklist.
+- Zero per-frame allocation; materials mutated never recreated; TDD with structural tests (vacuous tests were rejected twice in review — reviewers re-run everything themselves).
+- Commit trailers: `Co-Authored-By: <model> <noreply@anthropic.com>` + `Claude-Session` link.

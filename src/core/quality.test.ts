@@ -1,141 +1,88 @@
-import { describe, it, expect, afterEach, vi } from 'vitest'
-import { QualityManager, TIERS, detectInitialTier } from './quality'
+import { describe, expect, it, vi } from 'vitest'
+import { QualityManager } from './quality'
+import { QUALITY, type QualityTier } from '../feel/constants'
 
-/** Fake wall clock: advances by dt on every fed frame, like a real RAF timestamp would. */
-function makeClock() {
-  const state = { t: 0 }
-  return { now: () => state.t, advance: (dt: number) => (state.t += dt) }
+const W = QUALITY.sampleWindowFrames
+const fpsToDt = (fps: number) => 1000 / fps
+
+/** Feed `frames` deltas of a constant fps; return how many times the tier changed. */
+function feed(qm: QualityManager, fps: number, frames: number): number {
+  const dt = fpsToDt(fps)
+  let changes = 0
+  for (let i = 0; i < frames; i++) if (qm.sample(dt)) changes++
+  return changes
 }
 
-function feed(qm: QualityManager, clock: ReturnType<typeof makeClock>, dt: number, count: number) {
-  for (let i = 0; i < count; i++) {
-    clock.advance(dt)
-    qm.sample(dt)
-  }
-}
-
-describe('TIERS', () => {
-  it('matches the spec table', () => {
-    expect(TIERS).toEqual({
-      0: { dprScale: 0.6, particleScale: 0.35, bloom: false },
-      1: { dprScale: 0.8, particleScale: 0.7, bloom: true },
-      2: { dprScale: 1, particleScale: 1, bloom: true },
-    })
-  })
-})
-
-describe('QualityManager', () => {
-  it('starts at tier 2 in a non-mobile / no-DPR test environment', () => {
-    const clock = makeClock()
-    const qm = new QualityManager(clock.now)
+describe('QualityManager — fps-sampled tiers with hysteresis (spec §11)', () => {
+  it('makes no decision before a full sample window has filled', () => {
+    const qm = new QualityManager({ startTier: 2 })
+    expect(feed(qm, 20 /* 20fps, far below downshift */, W - 1)).toBe(0)
     expect(qm.tier).toBe(2)
-  })
-
-  it('steps down after 90 consecutive slow frames, then down again after cooldown, then back up after 300 fast frames', () => {
-    const clock = makeClock()
-    const qm = new QualityManager(clock.now)
-
-    feed(qm, clock, 1 / 30, 90) // ~30fps sustained
-    expect(qm.tier).toBe(1)
-
-    feed(qm, clock, 1 / 30, 90) // another 90 slow frames; by now >=3s have elapsed since last change
-    expect(qm.tier).toBe(0)
-
-    feed(qm, clock, 1 / 60, 300) // ~60fps sustained
+    // the window-completing frame triggers the drop
+    expect(qm.sample(fpsToDt(20))).toBe(true)
     expect(qm.tier).toBe(1)
   })
 
-  it('does not step down twice within the 3s cooldown window', () => {
-    const clock = makeClock()
-    const qm = new QualityManager(clock.now)
-
-    feed(qm, clock, 1 / 30, 90)
+  it('downshifts one tier when sustained fps is below the downshift threshold', () => {
+    const qm = new QualityManager({ startTier: 2 })
+    const changes = feed(qm, 30, W) // 33fps < 45
+    expect(changes).toBe(1)
     expect(qm.tier).toBe(1)
+  })
 
-    // 90 more slow frames at a faster (but still <45fps) rate: 90 * (1/40) = 2.25s < 3s cooldown
-    feed(qm, clock, 1 / 40, 90)
-    expect(qm.tier).toBe(1) // blocked by cooldown
+  it('upshifts one tier when sustained fps clears the upshift threshold', () => {
+    const qm = new QualityManager({ startTier: 0 })
+    const changes = feed(qm, 60, W) // 60fps > 57
+    expect(changes).toBe(1)
+    expect(qm.tier).toBe(1)
+  })
 
-    // keep feeding slow frames until cooldown has elapsed; then it should drop
-    feed(qm, clock, 1 / 40, 40)
+  it('does NOT flap for fps inside the hysteresis band', () => {
+    const qm = new QualityManager({ startTier: 1 })
+    const bandFps = (QUALITY.downshiftFps + QUALITY.upshiftFps) / 2 // 51fps → between 45 and 57
+    const changes = feed(qm, bandFps, W * 4)
+    expect(changes).toBe(0)
+    expect(qm.tier).toBe(1)
+  })
+
+  it('holds the new tier through the cooldown, then may shift again', () => {
+    const qm = new QualityManager({ startTier: 2 })
+    // First drop 2→1 after one window at 40fps (25ms · 60 = 1500ms elapsed).
+    expect(feed(qm, 40, W)).toBe(1)
+    expect(qm.tier).toBe(1)
+    // A second full window (1500ms) still leaves ~500ms of the 2000ms cooldown,
+    // so the count refills but the decision is suppressed — no second drop.
+    expect(feed(qm, 40, W)).toBe(0)
+    expect(qm.tier).toBe(1)
+    // A third window burns the remaining cooldown; the next settled read drops 1→0.
+    expect(feed(qm, 40, W)).toBe(1)
     expect(qm.tier).toBe(0)
   })
 
-  it('never drops below tier 0', () => {
-    const clock = makeClock()
-    const qm = new QualityManager(clock.now)
-    feed(qm, clock, 1 / 30, 90)
-    feed(qm, clock, 1 / 30, 90)
+  it('never shifts past the tier bounds', () => {
+    const top = new QualityManager({ startTier: 2 })
+    feed(top, 120, W * 3)
+    expect(top.tier).toBe(2)
+    const bottom = new QualityManager({ startTier: 0 })
+    feed(bottom, 5, W * 3)
+    expect(bottom.tier).toBe(0)
+  })
+
+  it('fires onChange with the new tier and its render settings', () => {
+    const onChange = vi.fn<(t: QualityTier, s: (typeof QUALITY.tiers)[QualityTier]) => void>()
+    const qm = new QualityManager({ startTier: 2, onChange })
+    feed(qm, 30, W)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith(1, QUALITY.tiers[1])
+  })
+
+  it('maps the effective DPR through both the global cap and the tier cap', () => {
+    const qm = new QualityManager({ startTier: 2 })
+    expect(qm.effectiveDpr(3, 2)).toBe(2) // device 3, global cap 2, tier cap 2
+    feed(qm, 30, W) // → tier 1 (dprCap 1.5)
+    expect(qm.effectiveDpr(3, 2)).toBe(1.5)
+    feed(qm, 30, W * 3) // → tier 0 (dprCap 1)
     expect(qm.tier).toBe(0)
-
-    feed(qm, clock, 1 / 30, 400)
-    expect(qm.tier).toBe(0)
-  })
-
-  it('never rises above tier 2', () => {
-    const clock = makeClock()
-    const qm = new QualityManager(clock.now)
-    expect(qm.tier).toBe(2)
-
-    feed(qm, clock, 1 / 60, 1000)
-    expect(qm.tier).toBe(2)
-  })
-
-  it('notifies onChange listeners with the new tier on every change', () => {
-    const clock = makeClock()
-    const qm = new QualityManager(clock.now)
-    const seen: number[] = []
-    qm.onChange((t) => seen.push(t))
-
-    feed(qm, clock, 1 / 30, 90)
-    feed(qm, clock, 1 / 30, 90)
-
-    expect(seen).toEqual([1, 0])
-  })
-
-  it('does not let the cooldown gate the very first tier transition', () => {
-    // 40fps: slow enough to trip the <45fps rule, but only ~2.25s elapses over
-    // 90 frames — well under the 3s cooldown. The cooldown must not block this
-    // FIRST transition; it only applies between changes.
-    const clock = makeClock()
-    const qm = new QualityManager(clock.now)
-
-    feed(qm, clock, 1 / 40, 89)
-    expect(qm.tier).toBe(2) // not yet 90 consecutive slow frames
-
-    feed(qm, clock, 1 / 40, 1) // frame 90
-    expect(qm.tier).toBe(1) // steps down immediately despite only ~2.25s of clock time
-  })
-})
-
-describe('detectInitialTier', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals()
-  })
-
-  const IPHONE_UA =
-    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
-  const DESKTOP_UA =
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-
-  it('returns tier 1 for high-DPR (>2.5) mobile devices', () => {
-    vi.stubGlobal('window', { devicePixelRatio: 3 })
-    vi.stubGlobal('navigator', { userAgent: IPHONE_UA })
-
-    expect(detectInitialTier()).toBe(1)
-  })
-
-  it('returns tier 2 for high-DPR (>2.5) desktop devices', () => {
-    vi.stubGlobal('window', { devicePixelRatio: 3 })
-    vi.stubGlobal('navigator', { userAgent: DESKTOP_UA })
-
-    expect(detectInitialTier()).toBe(2)
-  })
-
-  it('returns tier 2 for mobile devices with DPR at or below 2.5', () => {
-    vi.stubGlobal('window', { devicePixelRatio: 2 })
-    vi.stubGlobal('navigator', { userAgent: IPHONE_UA })
-
-    expect(detectInitialTier()).toBe(2)
+    expect(qm.effectiveDpr(3, 2)).toBe(1)
   })
 })

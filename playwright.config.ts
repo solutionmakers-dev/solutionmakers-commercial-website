@@ -51,7 +51,15 @@ export default defineConfig({
       use: {
         browserName: 'chromium',
         viewport: { width: 393, height: 852 },
-        deviceScaleFactor: 3,
+        // The device profile is DPR3, but the app caps its RENDER DPR at 2
+        // (RENDER.maxPixelRatio) and under headless SwiftShader every extra framebuffer
+        // pixel starves the dt-clamped sim clock (a morph that takes 0.9s on a real GPU
+        // crawls for ~50s at DPR2). deviceScaleFactor is BEHAVIOURALLY INERT to the
+        // gesture stack — every threshold/coordinate/touch-action is in CSS pixels — so
+        // rendering the interactive E2E at DPR1 only buys tractable settle times; it
+        // changes nothing under test. The DPR3 visual profile is covered by the
+        // screenshot gates (T2–T6, deviceScaleFactor 2) and the headed real-GPU recording.
+        deviceScaleFactor: 1,
         isMobile: true,
         hasTouch: true,
       },

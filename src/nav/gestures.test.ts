@@ -1,268 +1,344 @@
-// @vitest-environment jsdom
-import { describe, it, expect, beforeEach } from 'vitest'
-import { GestureController, type GestureEvent } from './gestures'
+import { describe, expect, it, vi } from 'vitest'
+import { GestureController, type GestureHandlers } from './gestures'
+import { FEEL, NAV } from '../feel/constants'
 
-/**
- * jsdom has no PointerEvent constructor. Polyfill with a MouseEvent subclass
- * carrying the extra pointer fields our controller reads, plus a way to force
- * `timeStamp` (a real, read-only Event property) to an arbitrary test clock
- * value so drag-velocity / tap-duration math is fully deterministic.
- */
-class FakePointerEvent extends MouseEvent {
-  readonly pointerId: number
-  readonly isPrimary: boolean
-  constructor(
-    type: string,
-    params: MouseEventInit & { pointerId?: number; isPrimary?: boolean; timeStamp?: number } = {},
-  ) {
-    super(type, params)
-    this.pointerId = params.pointerId ?? 0
-    this.isPrimary = params.isPrimary ?? true
-    if (params.timeStamp !== undefined) {
-      Object.defineProperty(this, 'timeStamp', { value: params.timeStamp, configurable: true })
-    }
+/** A controller wired to spy handlers; returns both for assertions. */
+function make(overrides: Partial<GestureHandlers> = {}): {
+  g: GestureController
+  h: Record<keyof GestureHandlers, ReturnType<typeof vi.fn>>
+} {
+  const h = {
+    onGrab: vi.fn(),
+    onTap: vi.fn(),
+    onAxisLock: vi.fn(),
+    onDrag: vi.fn(),
+    onRelease: vi.fn(),
+    onPinchStart: vi.fn(),
+    onPinch: vi.fn(),
+    onPinchEnd: vi.fn(),
+    onWheelScrub: vi.fn(),
+    onWheelCommit: vi.fn(),
+    onWheelRefund: vi.fn(),
+    onOverviewToggle: vi.fn(),
+  }
+  const g = new GestureController({ ...h, ...overrides })
+  return { g, h }
+}
+
+/** Drive a pointer along a straight path in incremental steps (never a single jump —
+ * v1's blind spot). */
+function drag(
+  g: GestureController,
+  id: number,
+  from: [number, number],
+  to: [number, number],
+  t0: number,
+  steps = 8,
+  dtPerStep = 8,
+): number {
+  g.pointerDown({ id, x: from[0], y: from[1], t: t0 })
+  let t = t0
+  for (let k = 1; k <= steps; k++) {
+    t = t0 + k * dtPerStep
+    g.pointerMove({
+      id,
+      x: from[0] + ((to[0] - from[0]) * k) / steps,
+      y: from[1] + ((to[1] - from[1]) * k) / steps,
+      t,
+    })
+  }
+  return t
+}
+
+// ------------------------------------------------------------------ //
+
+describe('GestureController — axis-lock (spec §5)', () => {
+  it('locks VERTICAL when |dy| > 1.25|dx| at the 10px slop', () => {
+    const { g, h } = make()
+    drag(g, 1, [100, 400], [104, 440], 0) // mostly vertical
+    expect(h.onAxisLock).toHaveBeenCalledTimes(1)
+    expect(h.onAxisLock.mock.calls[0]![0]).toBe('vertical')
+    expect(g.lockedAxis).toBe('vertical')
+  })
+
+  it('locks HORIZONTAL when the vertical bias is not met', () => {
+    const { g, h } = make()
+    drag(g, 1, [100, 400], [140, 404], 0) // mostly horizontal
+    expect(h.onAxisLock.mock.calls[0]![0]).toBe('horizontal')
+  })
+
+  it('does not lock before travelling the slop distance', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerMove({ id: 1, x: 104, y: 405, t: 8 }) // ~6.4px < 10px slop
+    expect(h.onAxisLock).not.toHaveBeenCalled()
+    expect(g.lockedAxis).toBeNull()
+  })
+
+  it('the lock is irrevocable — a vertical lock stays vertical even if the path turns horizontal', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerMove({ id: 1, x: 101, y: 415, t: 8 }) // locks vertical
+    expect(g.lockedAxis).toBe('vertical')
+    g.pointerMove({ id: 1, x: 200, y: 415, t: 16 }) // now yank sideways
+    expect(g.lockedAxis).toBe('vertical') // unchanged
+    expect(h.onAxisLock).toHaveBeenCalledTimes(1)
+    // Every drag after lock reports the locked axis.
+    for (const c of h.onDrag.mock.calls) expect(c[0]).toBe('vertical')
+  })
+
+  it('takes pointer capture at the lock, NOT on pointerdown (v1 lesson)', () => {
+    const { g } = make()
+    const el = fakeElement()
+    g.attach(el)
+    g.pointerDown({ id: 7, x: 100, y: 400, t: 0 })
+    expect(el.setPointerCapture).not.toHaveBeenCalled() // no capture on down
+    g.pointerMove({ id: 7, x: 101, y: 416, t: 8 }) // crosses the slop → lock
+    expect(el.setPointerCapture).toHaveBeenCalledTimes(1)
+    expect(el.setPointerCapture).toHaveBeenCalledWith(7)
+  })
+})
+
+describe('GestureController — tap classification (spec §5)', () => {
+  it('a still, quick press+release is a tap', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 200, y: 500, t: 0 })
+    g.pointerMove({ id: 1, x: 202, y: 501, t: 40 }) // < 8px
+    g.pointerUp({ id: 1, x: 203, y: 502, t: 120 }) // < 250ms
+    expect(h.onTap).toHaveBeenCalledTimes(1)
+    expect(h.onTap).toHaveBeenCalledWith(203, 502)
+    expect(h.onRelease).not.toHaveBeenCalled()
+  })
+
+  it('too much movement is NOT a tap (it is a drag release)', () => {
+    const { g, h } = make()
+    const t = drag(g, 1, [100, 400], [100, 460], 0) // 60px vertical → locked drag
+    g.pointerUp({ id: 1, x: 100, y: 460, t: t + 8 })
+    expect(h.onTap).not.toHaveBeenCalled()
+    expect(h.onRelease).toHaveBeenCalledTimes(1)
+  })
+
+  it('too slow a press is NOT a tap even if still', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 200, y: 500, t: 0 })
+    g.pointerUp({ id: 1, x: 201, y: 500, t: FEEL.tapMaxDurationMs + 50 })
+    expect(h.onTap).not.toHaveBeenCalled()
+  })
+
+  it('a press that moved past the tap threshold and returned is still NOT a tap', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 200, y: 500, t: 0 })
+    g.pointerMove({ id: 1, x: 200, y: 512, t: 20 }) // 12px > 8px — marks "moved"
+    g.pointerUp({ id: 1, x: 200, y: 500, t: 60 }) // back at origin, quick
+    expect(h.onTap).not.toHaveBeenCalled()
+  })
+})
+
+describe('GestureController — release fling velocity (spec §5, last 80ms)', () => {
+  it('reports a fling velocity from the recent history on a fast swipe', () => {
+    const { g, h } = make()
+    // 80px down over the last 80ms → ~1.0 px/ms.
+    g.pointerDown({ id: 1, x: 100, y: 200, t: 0 })
+    for (let k = 1; k <= 8; k++) g.pointerMove({ id: 1, x: 100, y: 200 + k * 10, t: k * 10 })
+    g.pointerUp({ id: 1, x: 100, y: 280, t: 80 })
+    const rel = h.onRelease.mock.calls[0]!
+    expect(rel[0]).toBe('vertical')
+    expect(rel[1].vy).toBeGreaterThan(FEEL.swipeCommitVelocityPxPerMs) // clears the flick threshold
+    expect(rel[1].vy).toBeCloseTo(1.0, 1)
+  })
+
+  it('a slow settle releases with near-zero velocity (only the last 80ms count)', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 200, t: 0 })
+    g.pointerMove({ id: 1, x: 100, y: 260, t: 20 }) // quick early travel → locks
+    // Then dwell in place for >80ms before releasing.
+    g.pointerMove({ id: 1, x: 100, y: 262, t: 300 })
+    g.pointerMove({ id: 1, x: 100, y: 262, t: 380 })
+    g.pointerUp({ id: 1, x: 100, y: 262, t: 400 })
+    expect(Math.abs(h.onRelease.mock.calls[0]![1].vy)).toBeLessThan(FEEL.swipeCommitVelocityPxPerMs)
+  })
+})
+
+describe('GestureController — pinch (spec §5)', () => {
+  it('two pointers down start pinch and report scale relative to the initial spread', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 180, y: 400, t: 0 })
+    g.pointerDown({ id: 2, x: 220, y: 400, t: 10 }) // initial spread 40px
+    expect(g.isPinching).toBe(true)
+    expect(h.onPinchStart).toHaveBeenCalledTimes(1)
+    g.pointerMove({ id: 2, x: 232, y: 400, t: 20 }) // spread 52px → scale 1.3
+    expect(h.onPinch.mock.calls.at(-1)![0]).toBeCloseTo(1.3, 2)
+    g.pointerUp({ id: 2, x: 232, y: 400, t: 30 })
+    expect(h.onPinchEnd).toHaveBeenCalledTimes(1)
+    expect(g.isPinching).toBe(false)
+  })
+
+  it('reports the FINAL live pinch scale on release, not a collapsed 1 (T7 regression)', () => {
+    // endPinch fires from pointerUp, which deletes the lifting pointer's ptPos entry
+    // first — so recomputing the scale from ptPos there collapsed to the fallback 1 and
+    // pinch-out never committed the overview (>1.3). The last live onPinch scale must be
+    // reported instead.
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 180, y: 400, t: 0 })
+    g.pointerDown({ id: 2, x: 220, y: 400, t: 10 }) // initial spread 40px
+    g.pointerMove({ id: 2, x: 300, y: 400, t: 20 }) // spread 120px → scale 3.0
+    expect(h.onPinch.mock.calls.at(-1)![0]).toBeCloseTo(3.0, 2)
+    g.pointerUp({ id: 2, x: 300, y: 400, t: 30 }) // one finger lifts (ptPos entry cleared)
+    expect(h.onPinchEnd).toHaveBeenCalledTimes(1)
+    expect(h.onPinchEnd.mock.calls.at(-1)![0]).toBeCloseTo(3.0, 2) // NOT 1
+  })
+
+  it('a second pointer down CANCELS an in-flight single-pointer drag (zero-velocity release)', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerMove({ id: 1, x: 100, y: 420, t: 8 }) // locks vertical
+    expect(g.lockedAxis).toBe('vertical')
+    g.pointerDown({ id: 2, x: 260, y: 400, t: 12 }) // second finger
+    // The single gesture was refunded (zero velocity) and pinch began.
+    const rel = h.onRelease.mock.calls.at(-1)!
+    expect(rel[1].vx).toBe(0)
+    expect(rel[1].vy).toBe(0)
+    expect(g.isPinching).toBe(true)
+  })
+
+  it('ignores 3rd+ concurrent pointers', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 180, y: 400, t: 0 })
+    g.pointerDown({ id: 2, x: 220, y: 400, t: 10 })
+    h.onPinch.mockClear()
+    g.pointerDown({ id: 3, x: 300, y: 400, t: 20 }) // ignored
+    g.pointerMove({ id: 3, x: 400, y: 400, t: 30 }) // must not perturb pinch
+    expect(h.onPinch).not.toHaveBeenCalled()
+  })
+})
+
+describe('GestureController — long two-finger press → overview (spec §7)', () => {
+  it('two fingers held still past longPressMs fire onOverviewToggle once, and NOT pinchEnd', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerDown({ id: 2, x: 200, y: 400, t: 0 }) // pinch tracking + long-press armed
+    g.tick(200)
+    expect(h.onOverviewToggle).not.toHaveBeenCalled()
+    g.tick(NAV.longPressMs + 10) // held past the window, no scale change
+    expect(h.onOverviewToggle).toHaveBeenCalledTimes(1)
+    g.tick(NAV.longPressMs + 400) // fires only ONCE
+    expect(h.onOverviewToggle).toHaveBeenCalledTimes(1)
+    g.pointerUp({ id: 2, x: 200, y: 400, t: NAV.longPressMs + 500 })
+    expect(h.onPinchEnd).not.toHaveBeenCalled() // long-press already handled it
+  })
+
+  it('a real pinch (scale leaves the slop band) DISARMS the long-press', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerDown({ id: 2, x: 200, y: 400, t: 0 }) // start spread 100
+    g.pointerMove({ id: 2, x: 320, y: 400, t: 40 }) // spread 220 → scale 2.2, a real pinch
+    g.tick(NAV.longPressMs + 10)
+    expect(h.onOverviewToggle).not.toHaveBeenCalled()
+    g.pointerUp({ id: 2, x: 320, y: 400, t: NAV.longPressMs + 20 })
+    expect(h.onPinchEnd).toHaveBeenCalledTimes(1) // ends as a normal pinch
+  })
+})
+
+describe('GestureController — cancel() (resize/orientation, spec §5)', () => {
+  it('clears the active session so a later move does not resume the drag', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerMove({ id: 1, x: 100, y: 420, t: 20 }) // axis-lock vertical → onDrag
+    expect(g.lockedAxis).toBe('vertical')
+    const before = h.onDrag.mock.calls.length
+    g.cancel()
+    expect(g.lockedAxis).toBeNull()
+    g.pointerMove({ id: 1, x: 100, y: 470, t: 40 }) // no active session → ignored
+    expect(h.onDrag.mock.calls.length).toBe(before)
+  })
+})
+
+describe('GestureController — pointercancel (spec §5)', () => {
+  it('cancels a locked drag as a zero-velocity release (refund, no inertia)', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    for (let k = 1; k <= 6; k++) g.pointerMove({ id: 1, x: 100, y: 400 + k * 10, t: k * 8 })
+    g.pointerCancel(1, 60)
+    const rel = h.onRelease.mock.calls.at(-1)!
+    expect(rel[1].vx).toBe(0)
+    expect(rel[1].vy).toBe(0)
+  })
+
+  it('an un-locked pointercancel emits nothing (no tap, no release)', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerCancel(1, 20)
+    expect(h.onRelease).not.toHaveBeenCalled()
+    expect(h.onTap).not.toHaveBeenCalled()
+  })
+})
+
+describe('GestureController — wheel accumulator (spec §5)', () => {
+  it('accumulates toward the 120 threshold, emitting scrub progress, then commits once', () => {
+    const { g, h } = make()
+    g.wheel(40, 0)
+    g.wheel(40, 20)
+    expect(h.onWheelScrub.mock.calls.at(-1)![0]).toBeCloseTo(80 / FEEL.wheelThresholdDeltaY, 5)
+    expect(h.onWheelCommit).not.toHaveBeenCalled()
+    g.wheel(50, 40) // 130 ≥ 120 → commit
+    expect(h.onWheelCommit).toHaveBeenCalledTimes(1)
+    expect(h.onWheelCommit).toHaveBeenCalledWith(1) // downward deltaY → forward
+  })
+
+  it('a post-commit lockout swallows inertial-scroll machine-gunning', () => {
+    const { g, h } = make()
+    g.wheel(130, 0) // commit at t=0
+    expect(h.onWheelCommit).toHaveBeenCalledTimes(1)
+    // Bursts inside the 400ms lockout do nothing.
+    g.wheel(130, 100)
+    g.wheel(130, 300)
+    expect(h.onWheelCommit).toHaveBeenCalledTimes(1)
+    // After the lockout a fresh accumulation can commit again.
+    g.wheel(130, FEEL.wheelLockoutMs + 10)
+    expect(h.onWheelCommit).toHaveBeenCalledTimes(2)
+  })
+
+  it('decays and refunds a stalled sub-threshold accumulator after the idle gap', () => {
+    const { g, h } = make()
+    g.wheel(60, 0) // half-way
+    expect(h.onWheelRefund).not.toHaveBeenCalled()
+    g.tick(NAV.wheelDecayMs + 20) // idle past the decay window
+    expect(h.onWheelRefund).toHaveBeenCalledTimes(1)
+    expect(g.wheelAccumulator).toBe(0)
+  })
+
+  it('ctrl+wheel toggles overview instead of scrubbing', () => {
+    const { g, h } = make()
+    g.wheel(120, 0, { ctrl: true })
+    expect(h.onOverviewToggle).toHaveBeenCalledTimes(1)
+    expect(h.onWheelScrub).not.toHaveBeenCalled()
+    expect(h.onWheelCommit).not.toHaveBeenCalled()
+  })
+
+  it('backward (negative deltaY) commits in the reverse direction', () => {
+    const { g, h } = make()
+    g.wheel(-130, 0)
+    expect(h.onWheelCommit).toHaveBeenCalledWith(-1)
+  })
+})
+
+// A jsdom-free stand-in for an HTMLElement's capture surface.
+function fakeElement(): HTMLElement & {
+  setPointerCapture: ReturnType<typeof vi.fn>
+  releasePointerCapture: ReturnType<typeof vi.fn>
+} {
+  const listeners = new Map<string, EventListener[]>()
+  return {
+    setPointerCapture: vi.fn(),
+    releasePointerCapture: vi.fn(),
+    addEventListener: (type: string, fn: EventListener) => {
+      const arr = listeners.get(type) ?? []
+      arr.push(fn)
+      listeners.set(type, arr)
+    },
+    removeEventListener: () => {},
+  } as unknown as HTMLElement & {
+    setPointerCapture: ReturnType<typeof vi.fn>
+    releasePointerCapture: ReturnType<typeof vi.fn>
   }
 }
-
-function down(id: number, x: number, y: number, t: number): Event {
-  return new FakePointerEvent('pointerdown', { pointerId: id, clientX: x, clientY: y, timeStamp: t })
-}
-function move(id: number, x: number, y: number, t: number): Event {
-  return new FakePointerEvent('pointermove', { pointerId: id, clientX: x, clientY: y, timeStamp: t })
-}
-function up(id: number, x: number, y: number, t: number): Event {
-  return new FakePointerEvent('pointerup', { pointerId: id, clientX: x, clientY: y, timeStamp: t })
-}
-function cancel(id: number, x: number, y: number, t: number): Event {
-  return new FakePointerEvent('pointercancel', { pointerId: id, clientX: x, clientY: y, timeStamp: t })
-}
-
-let el: HTMLDivElement
-
-beforeEach(() => {
-  el = document.createElement('div')
-  // jsdom doesn't implement pointer capture at all.
-  el.setPointerCapture = () => {}
-  el.releasePointerCapture = () => {}
-})
-
-function record(ctrl: GestureController): GestureEvent[] {
-  const events: GestureEvent[] = []
-  ctrl.on((e) => events.push(e))
-  return events
-}
-
-describe('GestureController — tap', () => {
-  it('classifies pointerdown -> up as a tap when movement <10px and duration <350ms', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 100, 100, 0))
-    el.dispatchEvent(up(1, 103, 102, 200))
-
-    expect(events).toEqual([{ type: 'tap', x: 103, y: 102 }])
-  })
-
-  it('is not a tap when duration >=350ms even with tiny movement', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 50, 50, 0))
-    el.dispatchEvent(up(1, 51, 50, 400))
-
-    expect(events.some((e) => e.type === 'tap')).toBe(false)
-  })
-
-  it('is not a tap when movement >=10px even if released quickly', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(up(1, 20, 0, 50))
-
-    expect(events.some((e) => e.type === 'tap')).toBe(false)
-  })
-})
-
-describe('GestureController — drag', () => {
-  it('emits per-move dragmove deltas once total movement crosses 10px, then a signed dragend velocity from the last 80ms window', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(move(1, 5, 0, 10)) // 5px: below threshold, no dragmove yet
-    el.dispatchEvent(move(1, 20, 0, 50)) // 20px total: crosses threshold
-    el.dispatchEvent(move(1, 40, 0, 100))
-    el.dispatchEvent(up(1, 60, 0, 150))
-
-    const moves = events.filter((e): e is Extract<GestureEvent, { type: 'dragmove' }> => e.type === 'dragmove')
-    expect(moves.length).toBe(2)
-    expect(moves[1]).toEqual({ type: 'dragmove', dx: 20, dy: 0 })
-
-    const end = events.find((e) => e.type === 'dragend')
-    expect(end).toBeDefined()
-    if (end?.type === 'dragend') {
-      // last 80ms window before t=150 starts at t=70: only the t=100 sample (x=40) qualifies.
-      // vx = (60 - 40) / ((150 - 100) / 1000) = 400 px/s
-      expect(end.vx).toBeCloseTo(400)
-      expect(end.vy).toBeCloseTo(0)
-    }
-    expect(events.some((e) => e.type === 'tap')).toBe(false)
-  })
-
-  it('reports negative velocity for a leftward release', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 100, 0, 0))
-    el.dispatchEvent(move(1, 70, 0, 50))
-    el.dispatchEvent(move(1, 40, 0, 100))
-    el.dispatchEvent(up(1, 20, 0, 150))
-
-    const end = events.find((e) => e.type === 'dragend')
-    expect(end).toBeDefined()
-    if (end?.type === 'dragend') {
-      // window starts at t=70: t=100 sample (x=40) qualifies.
-      // vx = (20 - 40) / 0.05 = -400 px/s
-      expect(end.vx).toBeCloseTo(-400)
-    }
-  })
-})
-
-describe('GestureController — pinch', () => {
-  it('treats a second simultaneous pointer as a pinch, not a drag, and reports a running scale', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(move(1, 5, 0, 10)) // sub-threshold; no drag yet
-    el.dispatchEvent(down(2, 100, 0, 20)) // second pointer -> pinch, cancels the would-be drag
-    el.dispatchEvent(move(2, 150, 0, 30)) // p1 stays at (5,0): dist 145 vs initial 95
-
-    expect(events.some((e) => e.type === 'dragmove')).toBe(false)
-    const pinch = events.find((e) => e.type === 'pinch')
-    expect(pinch).toBeDefined()
-    if (pinch?.type === 'pinch') {
-      expect(pinch.scale).toBeCloseTo(145 / 95)
-    }
-  })
-
-  it('emits pinchend when either pointer lifts, and does not misclassify subsequent single-pointer moves as pinch', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(down(2, 100, 0, 10))
-    el.dispatchEvent(move(2, 150, 0, 20)) // scale = 150/100 = 1.5
-    el.dispatchEvent(up(1, 0, 0, 30))
-
-    const pinchend = events.find((e) => e.type === 'pinchend')
-    expect(pinchend).toBeDefined()
-    if (pinchend?.type === 'pinchend') {
-      expect(pinchend.scale).toBeCloseTo(1.5)
-    }
-  })
-
-  it('ignores a third simultaneous pointer for classification purposes', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(down(2, 100, 0, 10))
-    el.dispatchEvent(down(3, 200, 0, 20))
-    const countBefore = events.length
-    el.dispatchEvent(move(3, 250, 0, 30))
-
-    expect(events.length).toBe(countBefore) // 3rd pointer's move produces no event
-  })
-
-  it('does not emit a phantom tap when a pinch ends by sequential finger-lift (quick, roughly stationary)', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(down(2, 100, 0, 10)) // pinch starts, initial dist 100
-    el.dispatchEvent(move(2, 110, 0, 20)) // scale 1.1
-    el.dispatchEvent(up(1, 0, 0, 30)) // first finger lifts -> pinchend, resumes tapdrag on id2 (drag-only)
-    el.dispatchEvent(up(2, 110, 0, 40)) // quick, stationary lift of the resumed finger
-
-    expect(events).toEqual([
-      { type: 'pinch', scale: 1.1 },
-      { type: 'pinchend', scale: 1.1 },
-    ])
-    expect(events.some((e) => e.type === 'tap')).toBe(false)
-  })
-
-  it('lets the finger remaining after a pinch still drag if it moves past the threshold', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(down(2, 100, 0, 10)) // pinch starts, initial dist 100
-    el.dispatchEvent(up(2, 100, 0, 20)) // second finger lifts -> pinchend, resumes tapdrag on id1
-    el.dispatchEvent(move(1, 30, 0, 50)) // resumed finger moves 30px -> crosses drag threshold
-    el.dispatchEvent(up(1, 30, 0, 80))
-
-    expect(events[0]).toEqual({ type: 'pinchend', scale: 1 })
-    const moves = events.filter((e): e is Extract<GestureEvent, { type: 'dragmove' }> => e.type === 'dragmove')
-    expect(moves.length).toBeGreaterThan(0)
-    expect(moves[0]).toEqual({ type: 'dragmove', dx: 30, dy: 0 })
-    const last = events.at(-1)
-    expect(last?.type).toBe('dragend')
-    expect(events.some((e) => e.type === 'tap')).toBe(false)
-  })
-})
-
-describe('GestureController — pointercancel', () => {
-  it('never emits tap on a cancelled pointer, even with negligible movement/duration', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 10, 10, 0))
-    el.dispatchEvent(cancel(1, 11, 10, 20))
-
-    expect(events.some((e) => e.type === 'tap')).toBe(false)
-  })
-
-  it('emits a dead-stop dragend (vx:0, vy:0) instead of a momentum fling when a fast drag is cancelled', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(move(1, 20, 0, 10)) // crosses drag threshold
-    el.dispatchEvent(move(1, 100, 0, 20)) // fast move — would compute a large real velocity
-    el.dispatchEvent(cancel(1, 120, 0, 25)) // browser steals the gesture mid-motion
-
-    const end = events.find((e) => e.type === 'dragend')
-    expect(end).toEqual({ type: 'dragend', vx: 0, vy: 0 })
-  })
-})
-
-describe('GestureController — wheel', () => {
-  it('passes deltaY through as delta (wheel-down / positive deltaY = travel forward positive)', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-
-    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
-    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -50 }))
-
-    expect(events).toEqual([
-      { type: 'wheel', delta: 120 },
-      { type: 'wheel', delta: -50 },
-    ])
-  })
-})
-
-describe('GestureController — dispose', () => {
-  it('stops emitting events after dispose', () => {
-    const ctrl = new GestureController(el)
-    const events = record(ctrl)
-    ctrl.dispose()
-
-    el.dispatchEvent(down(1, 0, 0, 0))
-    el.dispatchEvent(up(1, 1, 1, 50))
-    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }))
-
-    expect(events.length).toBe(0)
-  })
-})

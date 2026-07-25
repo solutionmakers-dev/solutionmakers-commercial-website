@@ -1,292 +1,507 @@
 /**
- * GestureController — the input layer for the whole site.
+ * Pointer-Events gesture controller (spec §5).
  *
- * Pointer Events only (no touch/mouse event fallbacks). Classifies a stream
- * of pointerdown/move/up/cancel + wheel into a small typed vocabulary that
- * downstream nav code (camera travel, constellation map, station dives)
- * consumes without caring whether the input was a finger, a pen or a mouse.
+ * Recognises the site's gesture grammar from raw Pointer + Wheel events and emits
+ * high-level semantic callbacks; the orchestrator (nav/orchestrator.ts) maps those
+ * onto the choreographer / ring / state machine. This module owns ONLY recognition
+ * — thresholds are read from FEEL/NAV, never hard-coded.
+ *
+ * Binding conventions (v1 postmortem, reviewers reject violations):
+ *   • `setPointerCapture` is taken ONLY at axis-lock (10px), NEVER on pointerdown —
+ *     capture-on-down swallows the click that would have been a tap.
+ *   • axis-lock is irrevocable per pointer session: once vertical/horizontal wins at
+ *     the 10px slop it never flips.
+ *   • a second pointer going down cancels any in-flight single-pointer gesture
+ *     instantly (→ zero-velocity release) and starts pinch tracking.
+ *   • 3rd+ concurrent pointers are ignored.
+ *   • pointercancel = a zero-velocity release (refund, no inertia).
+ *   • the wheel accumulator has a post-commit lockout so inertial-scroll
+ *     "machine-gunning" cannot fire a burst of steps.
+ *
+ * WebGL/DOM-free core: every raw event is normalised to a plain sample and fed to a
+ * pure input method (`pointerDown/Move/Up/Cancel`, `wheel`, `tick`) that carries an
+ * explicit timestamp — so the whole recogniser is driven and asserted directly under
+ * the node test environment. `attach(el)` wires the real DOM listeners to those
+ * methods and is the only browser-touching code (never runs at import).
  */
+import { FEEL, NAV } from '../feel/constants'
 
-export type GestureEvent =
-  | { type: 'dragmove'; dx: number; dy: number } // px since last event
-  | { type: 'dragend'; vx: number; vy: number } // px/s at release
-  | { type: 'pinch'; scale: number } // current/initial distance
-  | { type: 'pinchend'; scale: number }
-  | { type: 'tap'; x: number; y: number } // client coords
-  | { type: 'wheel'; delta: number } // deltaY normalized
+export type GestureAxis = 'vertical' | 'horizontal'
+export type WheelDir = 1 | -1
 
-/** Below this total movement (px) a down->up is a tap candidate, not a drag. */
-const TAP_MOVE_PX = 10
-/** Above this duration (ms) a down->up is never a tap, regardless of movement. */
-const TAP_MAX_MS = 350
-/** Release velocity is computed from samples within this trailing window (ms). */
-const VELOCITY_WINDOW_MS = 80
-
-interface PointSample {
-  t: number
+/** A normalised pointer sample. `t` is an absolute clock in ms (performance.now()). */
+export interface PointerSample {
+  id: number
   x: number
   y: number
+  t: number
 }
 
-type Mode = 'idle' | 'tapdrag' | 'pinch'
+/** Per-move payload during a locked drag. Deltas are from the DOWN point (`d*`) and
+ * from the previous move (`dd*`) so the orchestrator can drive both an absolute
+ * scrub (dy) and an incremental rotation (ddx) without recomputing. */
+export interface DragSample {
+  x: number
+  y: number
+  dx: number
+  dy: number
+  ddx: number
+  ddy: number
+}
 
-function dist(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y)
+/** Release payload: fling velocity (px/ms) from the last NAV.velocityWindowMs of
+ * history, plus the total travel from the down point. */
+export interface ReleaseSample {
+  vx: number
+  vy: number
+  dx: number
+  dy: number
+}
+
+export interface GestureHandlers {
+  /** A primary pointer went down — a new touch (kills rotation inertia, spec §5). */
+  onGrab?(): void
+  /** A clean tap (< tapMaxMovementPx over < tapMaxDurationMs, never axis-locked). */
+  onTap?(x: number, y: number): void
+  /** The pointer session committed to an axis at the 10px slop (capture just taken). */
+  onAxisLock?(axis: GestureAxis, x: number, y: number): void
+  /** A move during a locked drag. */
+  onDrag?(axis: GestureAxis, s: DragSample): void
+  /** The locked drag released (or was cancelled → zero velocity). */
+  onRelease?(axis: GestureAxis, s: ReleaseSample): void
+  /** Two pointers went down — pinch tracking begins (scale 1.0). */
+  onPinchStart?(): void
+  /** Pinch scale relative to the initial two-finger distance. */
+  onPinch?(scale: number): void
+  /** A pinch pointer lifted — final scale. */
+  onPinchEnd?(scale: number): void
+  /** The wheel accumulator building toward a step: progress 0..1, direction ±1. */
+  onWheelScrub?(progress: number, dir: WheelDir): void
+  /** The accumulator crossed the threshold — one step commits (then a lockout). */
+  onWheelCommit?(dir: WheelDir): void
+  /** The accumulator decayed after an idle gap without committing — refund. */
+  onWheelRefund?(): void
+  /** Ctrl+wheel or wheel-click — toggle the overview bench. */
+  onOverviewToggle?(): void
+}
+
+const HISTORY = 16 // ring-buffer depth for velocity sampling
+
+interface ActivePointer {
+  id: number
+  downX: number
+  downY: number
+  downT: number
+  lastX: number
+  lastY: number
+  locked: GestureAxis | null
+  moved: boolean // travelled past the tap movement threshold at any point
 }
 
 export class GestureController {
-  private readonly el: HTMLElement
-  private readonly listeners: Array<(e: GestureEvent) => void> = []
+  private readonly h: GestureHandlers
 
-  /** Live coordinates for every currently-down pointer (including ones we ignore for classification). */
-  private readonly points = new Map<number, { x: number; y: number }>()
-  private mode: Mode = 'idle'
+  // — Single-pointer session —
+  private primary: ActivePointer | null = null
+  // — Second pointer for pinch —
+  private secondId: number | null = null
+  private pinchStartDist = 0
+  private pinching = false
+  // Last live pinch scale (from onPinch). endPinch reports THIS, not a value recomputed
+  // from ptPos — pointerUp deletes the lifting pointer's ptPos entry before endPinch
+  // runs, so recomputing there always collapsed to the fallback 1 and pinch-out/-in
+  // never committed the overview on a real finger lift (only the long-press did). Bug
+  // found at the T7 E2E/recording pass; the incremental-touch E2E had masked it by
+  // accidentally tripping the long-press during the software renderer's input latency.
+  private lastPinchScale = 1
+  private readonly ptPos = new Map<number, { x: number; y: number }>()
+  // — Long two-finger press → overview (spec §7): a held pinch with no scale change —
+  private pinchStartT = 0
+  private pinchMoved = false
+  private longPressFired = false
 
-  // --- single-pointer tap/drag state ---
-  private activeId: number | null = null
-  private startX = 0
-  private startY = 0
-  private startT = 0
-  private lastX = 0
-  private lastY = 0
-  private dragging = false
-  private history: PointSample[] = []
-  /**
-   * True when this tapdrag was resumed on a remaining finger after a pinch
-   * ended (see `endPointer`'s pinch branch). That finger's "start" is reset
-   * to the moment of resume, so a quick, roughly-stationary lift of it would
-   * otherwise misclassify as a fresh tap — it isn't one, it's just the tail
-   * end of the pinch gesture. While this flag is set, tap classification is
-   * suppressed; the resumed pointer can still become a real drag if it moves
-   * past the threshold.
-   */
-  private suppressTap = false
+  // — Velocity history (preallocated ring buffer, zero per-move allocation) —
+  private readonly histT = new Float64Array(HISTORY)
+  private readonly histX = new Float64Array(HISTORY)
+  private readonly histY = new Float64Array(HISTORY)
+  private histCount = 0
+  private histHead = 0
 
-  // --- two-pointer pinch state ---
-  private pinchIds: [number, number] | null = null
-  private pinchInitialDist = 0
-  private pinchLastScale = 1
+  // — Wheel accumulator —
+  private wheelAccum = 0
+  private wheelLastT = 0
+  private wheelCommitT = -Infinity
 
-  constructor(el: HTMLElement) {
-    this.el = el
-    el.addEventListener('pointerdown', this.onPointerDown)
-    el.addEventListener('pointermove', this.onPointerMove)
-    el.addEventListener('pointerup', this.onPointerUp)
-    el.addEventListener('pointercancel', this.onPointerCancel)
-    el.addEventListener('wheel', this.onWheel)
+  // — DOM wiring —
+  private el: HTMLElement | null = null
+  private capture: (id: number) => void = () => {}
+  private release: (id: number) => void = () => {}
+  private readonly bound: Array<[string, EventListener]> = []
+
+  constructor(handlers: GestureHandlers) {
+    this.h = handlers
   }
 
-  on(cb: (e: GestureEvent) => void): void {
-    this.listeners.push(cb)
-  }
+  // ------------------------------------------------------------------ //
+  // Pure input core — called by tests AND by the DOM handlers           //
+  // ------------------------------------------------------------------ //
 
-  dispose(): void {
-    this.el.removeEventListener('pointerdown', this.onPointerDown)
-    this.el.removeEventListener('pointermove', this.onPointerMove)
-    this.el.removeEventListener('pointerup', this.onPointerUp)
-    this.el.removeEventListener('pointercancel', this.onPointerCancel)
-    this.el.removeEventListener('wheel', this.onWheel)
-    this.listeners.length = 0
-  }
+  pointerDown(s: PointerSample): void {
+    this.ptPos.set(s.id, { x: s.x, y: s.y })
 
-  private emit(e: GestureEvent): void {
-    for (const cb of this.listeners) cb(e)
-  }
+    // Already two pointers tracked → this is a 3rd+ pointer: ignore entirely.
+    if (this.primary && this.secondId !== null) return
 
-  private beginTapDrag(id: number, x: number, y: number, t: number, suppressTap = false): void {
-    this.mode = 'tapdrag'
-    this.activeId = id
-    this.startX = x
-    this.startY = y
-    this.lastX = x
-    this.lastY = y
-    this.startT = t
-    this.dragging = false
-    this.history = [{ t, x, y }]
-    this.suppressTap = suppressTap
-  }
-
-  /**
-   * Capture the pointer so we keep receiving move/up even if it leaves `el`.
-   * Deliberately NOT called on pointerdown: pointer capture retargets the
-   * derived `click` (and dblclick/contextmenu) to the capturing element, which
-   * would swallow taps on interactive children (panel ✕, satellite tabs, copy /
-   * mail buttons). We only capture once a stream is unambiguously a drag or a
-   * pinch — i.e. no longer a tap candidate — so stationary taps keep firing a
-   * real click on whatever child they landed on.
-   */
-  private capture(id: number): void {
-    try {
-      this.el.setPointerCapture(id)
-    } catch {
-      // unsupported (e.g. jsdom) — harmless in that case
-    }
-  }
-
-  private readonly onPointerDown = (e: PointerEvent): void => {
-    this.points.set(e.pointerId, { x: e.clientX, y: e.clientY })
-
-    if (this.mode === 'idle') {
-      this.beginTapDrag(e.pointerId, e.clientX, e.clientY, e.timeStamp)
+    if (this.primary && this.secondId === null && s.id !== this.primary.id) {
+      // Second pointer → cancel the single-pointer gesture, begin pinch.
+      this.cancelPrimaryToPinch()
+      this.secondId = s.id
+      this.beginPinch()
+      // Arm the long-press timer (two fingers held still → overview, spec §7).
+      this.pinchStartT = s.t
+      this.pinchMoved = false
+      this.longPressFired = false
       return
     }
 
-    if (this.mode === 'tapdrag' && this.points.size === 2) {
-      // A second simultaneous pointer always means pinch. This silently
-      // cancels any in-flight drag — no dragend is emitted for it.
-      const otherId = [...this.points.keys()].find((id) => id !== e.pointerId)
-      if (otherId === undefined) return
-      const other = this.points.get(otherId)
-      const self = this.points.get(e.pointerId)
-      if (!other || !self) return
-
-      this.pinchIds = [otherId, e.pointerId]
-      this.pinchInitialDist = Math.max(dist(other, self), 1e-6)
-      this.pinchLastScale = 1
-      this.mode = 'pinch'
-      this.activeId = null
-      this.dragging = false
-      this.history = []
-      // A two-finger pinch is never a child click; capture both so a finger
-      // sliding off `el` mid-pinch doesn't drop out of tracking.
-      this.capture(otherId)
-      this.capture(e.pointerId)
-      return
-    }
-
-    // mode === 'pinch' already, or an otherwise unexpected 3rd+ pointer:
-    // it's tracked in `points` for bookkeeping but does not affect
-    // classification (only the original two pinch pointers do).
-  }
-
-  private readonly onPointerMove = (e: PointerEvent): void => {
-    if (this.points.has(e.pointerId)) {
-      this.points.set(e.pointerId, { x: e.clientX, y: e.clientY })
-    }
-
-    if (this.mode === 'tapdrag' && e.pointerId === this.activeId) {
-      this.history.push({ t: e.timeStamp, x: e.clientX, y: e.clientY })
-
-      const totalDist = Math.hypot(e.clientX - this.startX, e.clientY - this.startY)
-      if (!this.dragging && totalDist >= TAP_MOVE_PX) {
-        this.dragging = true
-        // Now that this is unambiguously a drag (not a tap), grab pointer
-        // capture so the rest of the drag tracks even if it leaves `el`.
-        this.capture(e.pointerId)
+    if (!this.primary) {
+      this.primary = {
+        id: s.id,
+        downX: s.x,
+        downY: s.y,
+        downT: s.t,
+        lastX: s.x,
+        lastY: s.y,
+        locked: null,
+        moved: false,
       }
-      if (this.dragging) {
-        // `lastX`/`lastY` still hold the down point until the very first
-        // dragmove below, so this first delta is measured from the down
-        // point rather than from wherever we crossed TAP_MOVE_PX. That
-        // folds any sub-threshold wiggle (up to ~10px) into the first
-        // dragmove instead of discarding it — intentional, no motion lost.
-        const dx = e.clientX - this.lastX
-        const dy = e.clientY - this.lastY
-        this.lastX = e.clientX
-        this.lastY = e.clientY
-        this.emit({ type: 'dragmove', dx, dy })
-      }
+      this.resetHistory(s)
+      this.h.onGrab?.() // a new touch kills rotation inertia (spec §5)
+    }
+  }
+
+  pointerMove(s: PointerSample): void {
+    const pos = this.ptPos.get(s.id)
+    if (pos) {
+      pos.x = s.x
+      pos.y = s.y
+    }
+
+    if (this.pinching) {
+      // Only the two tracked pinch pointers drive the scale; 3rd+ moves are ignored.
+      if (s.id === this.primary?.id || s.id === this.secondId) this.updatePinch()
       return
     }
 
-    if (this.mode === 'pinch' && this.pinchIds && this.pinchIds.includes(e.pointerId)) {
-      const [id1, id2] = this.pinchIds
-      const p1 = this.points.get(id1)
-      const p2 = this.points.get(id2)
-      if (p1 && p2) {
-        this.pinchLastScale = dist(p1, p2) / this.pinchInitialDist
-        this.emit({ type: 'pinch', scale: this.pinchLastScale })
-      }
-      return
-    }
+    const p = this.primary
+    if (!p || p.id !== s.id) return
 
-    // move of a pointer we don't classify on (e.g. a 3rd+ finger) — ignored
-  }
+    const ddx = s.x - p.lastX
+    const ddy = s.y - p.lastY
+    p.lastX = s.x
+    p.lastY = s.y
+    this.pushHistory(s)
 
-  private readonly onPointerUp = (e: PointerEvent): void => {
-    this.endPointer(e, false)
-  }
+    const dx = s.x - p.downX
+    const dy = s.y - p.downY
+    if (Math.hypot(dx, dy) > FEEL.tapMaxMovementPx) p.moved = true
 
-  private readonly onPointerCancel = (e: PointerEvent): void => {
-    this.endPointer(e, true)
-  }
-
-  private endPointer(e: PointerEvent, cancelled: boolean): void {
-    this.points.delete(e.pointerId)
-    try {
-      this.el.releasePointerCapture(e.pointerId)
-    } catch {
-      // unsupported / already released — harmless
-    }
-
-    if (this.mode === 'tapdrag' && e.pointerId === this.activeId) {
-      const duration = e.timeStamp - this.startT
-      const totalDist = Math.hypot(e.clientX - this.startX, e.clientY - this.startY)
-
-      if (cancelled) {
-        // The browser stole this gesture mid-motion (e.g. a system nav
-        // swipe). Whatever velocity we'd computed is not a real release —
-        // emitting it would fling the camera on input we didn't finish
-        // classifying. Always report a dead stop instead.
-        this.emit({ type: 'dragend', vx: 0, vy: 0 })
-      } else if (!this.dragging && !this.suppressTap && totalDist < TAP_MOVE_PX && duration < TAP_MAX_MS) {
-        this.emit({ type: 'tap', x: e.clientX, y: e.clientY })
-      } else if (this.suppressTap && !this.dragging) {
-        // Resumed from a pinch (see the pinch branch below) and lifted
-        // again before crossing the drag threshold: this finger never did
-        // anything on its own — not a tap (it's not a fresh gesture) and
-        // not a drag (it never moved). Emit nothing.
+    if (p.locked === null) {
+      // Axis-lock at the slop distance (spec §5). Vertical wins if |dy| > 1.25|dx|.
+      if (Math.hypot(dx, dy) >= FEEL.axisLockSlopPx) {
+        const axis: GestureAxis =
+          Math.abs(dy) > FEEL.axisLockVerticalBias * Math.abs(dx) ? 'vertical' : 'horizontal'
+        p.locked = axis
+        this.capture(p.id) // capture ONLY here (spec §5, binding)
+        this.h.onAxisLock?.(axis, s.x, s.y)
       } else {
-        const { vx, vy } = this.computeVelocity(e.timeStamp, e.clientX, e.clientY)
-        this.emit({ type: 'dragend', vx, vy })
+        return // still inside the slop — no drag yet
       }
-
-      this.mode = 'idle'
-      this.activeId = null
-      this.dragging = false
-      this.suppressTap = false
-      this.history = []
-      return
     }
 
-    if (this.mode === 'pinch' && this.pinchIds && this.pinchIds.includes(e.pointerId)) {
-      this.emit({ type: 'pinchend', scale: this.pinchLastScale })
-      this.pinchIds = null
-      this.mode = 'idle'
-
-      // If another pointer is still down (the other pinch finger, or a
-      // leftover 3rd+ finger), resume tap/drag tracking on it fresh —
-      // its "start" is now, not whenever it originally went down. It's
-      // drag-only, though: tap classification is suppressed (see
-      // `suppressTap`) so a quick stationary lift right after the pinch
-      // doesn't register as a phantom tap.
-      const remainingId = [...this.points.keys()][0]
-      if (remainingId !== undefined) {
-        const p = this.points.get(remainingId)
-        if (p) this.beginTapDrag(remainingId, p.x, p.y, e.timeStamp, true)
-      }
-      return
-    }
-
-    // an untracked 3rd+ pointer ended — nothing to do besides the removal above
+    this.h.onDrag?.(p.locked, { x: s.x, y: s.y, dx, dy, ddx, ddy })
   }
 
-  private computeVelocity(endT: number, endX: number, endY: number): { vx: number; vy: number } {
-    const windowStart = endT - VELOCITY_WINDOW_MS
-    const inWindow = this.history.filter((s) => s.t >= windowStart)
-    const base = inWindow[0] ?? this.history[this.history.length - 1]
-    if (!base) return { vx: 0, vy: 0 }
+  pointerUp(s: PointerSample): void {
+    this.ptPos.delete(s.id)
 
-    const dt = (endT - base.t) / 1000
+    if (this.pinching && (s.id === this.primary?.id || s.id === this.secondId)) {
+      this.endPinch()
+      return
+    }
+
+    const p = this.primary
+    if (!p || p.id !== s.id) return
+    this.release(p.id)
+
+    if (p.locked === null) {
+      // Never locked → a tap iff within the movement + duration bounds.
+      const moved = Math.hypot(s.x - p.downX, s.y - p.downY)
+      const dur = s.t - p.downT
+      if (!p.moved && moved <= FEEL.tapMaxMovementPx && dur <= FEEL.tapMaxDurationMs) {
+        this.h.onTap?.(s.x, s.y)
+      }
+    } else {
+      const v = this.velocityAt(s.t)
+      this.h.onRelease?.(p.locked, { vx: v.vx, vy: v.vy, dx: s.x - p.downX, dy: s.y - p.downY })
+    }
+    this.primary = null
+  }
+
+  /** pointercancel = a zero-velocity release (refund, no inertia — spec §5). */
+  pointerCancel(id: number, _t: number): void {
+    this.ptPos.delete(id)
+    if (this.pinching && (id === this.primary?.id || id === this.secondId)) {
+      this.endPinch()
+      return
+    }
+    const p = this.primary
+    if (!p || p.id !== id) return
+    this.release(p.id)
+    if (p.locked !== null) {
+      this.h.onRelease?.(p.locked, { vx: 0, vy: 0, dx: p.lastX - p.downX, dy: p.lastY - p.downY })
+    }
+    this.primary = null
+  }
+
+  /**
+   * Wheel step (spec §5): accumulate deltaY; 120 = one step drives the same
+   * pre-tension scrub; a post-commit lockout defeats inertial-scroll machine-gunning;
+   * the accumulator decays after an idle gap. Ctrl+wheel toggles overview.
+   */
+  wheel(deltaY: number, t: number, opts?: { ctrl?: boolean }): void {
+    if (opts?.ctrl) {
+      this.h.onOverviewToggle?.()
+      return
+    }
+    // Post-commit lockout — ignore everything (spec §5, defeats machine-gunning).
+    if (t - this.wheelCommitT < FEEL.wheelLockoutMs) {
+      this.wheelLastT = t
+      return
+    }
+    // Idle gap since the last wheel event → the accumulator has decayed; start fresh.
+    if (this.wheelAccum !== 0 && t - this.wheelLastT > NAV.wheelDecayMs) {
+      this.wheelAccum = 0
+      this.h.onWheelRefund?.()
+    }
+    this.wheelAccum += deltaY
+    this.wheelLastT = t
+    const dir: WheelDir = this.wheelAccum >= 0 ? 1 : -1
+    if (Math.abs(this.wheelAccum) >= FEEL.wheelThresholdDeltaY) {
+      this.wheelAccum = 0
+      this.wheelCommitT = t
+      this.h.onWheelCommit?.(dir)
+    } else {
+      this.h.onWheelScrub?.(Math.min(1, Math.abs(this.wheelAccum) / FEEL.wheelThresholdDeltaY), dir)
+    }
+  }
+
+  /** Wheel-click (middle button) — overview toggle (spec §5). */
+  wheelClick(): void {
+    this.h.onOverviewToggle?.()
+  }
+
+  /** Frame tick — decays a stalled wheel accumulator after the idle gap (spec §5),
+   * and fires the long two-finger press → overview once (spec §7). */
+  tick(t: number): void {
+    if (this.wheelAccum !== 0 && t - this.wheelLastT > NAV.wheelDecayMs) {
+      this.wheelAccum = 0
+      this.h.onWheelRefund?.()
+    }
+    // Two fingers held still (no pinch) past the long-press window → overview.
+    if (this.pinching && !this.longPressFired && !this.pinchMoved && t - this.pinchStartT >= NAV.longPressMs) {
+      this.longPressFired = true
+      this.h.onOverviewToggle?.()
+    }
+  }
+
+  /** Cancel any active gesture session with NO callbacks — used on resize/orientation
+   * (spec §5: the reframe cancels the active gesture, and the refund is issued by the
+   * orchestrator). Without this the pointer session stays locked and the next move
+   * restarts a scrub the reframe already refunded (T4 review R1). */
+  cancel(): void {
+    if (this.primary) this.release(this.primary.id)
+    if (this.secondId !== null) this.release(this.secondId)
+    this.primary = null
+    this.secondId = null
+    this.pinching = false
+    this.ptPos.clear()
+    this.pinchStartT = 0
+    this.pinchMoved = false
+    this.longPressFired = false
+  }
+
+  // ------------------------------------------------------------------ //
+  // Pinch                                                              //
+  // ------------------------------------------------------------------ //
+
+  private beginPinch(): void {
+    const a = this.primary && this.ptPos.get(this.primary.id)
+    const b = this.secondId !== null && this.ptPos.get(this.secondId)
+    if (!a || !b) return
+    this.pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y) || 1
+    this.pinching = true
+    this.lastPinchScale = 1
+    this.h.onPinchStart?.()
+  }
+
+  private updatePinch(): void {
+    const a = this.primary && this.ptPos.get(this.primary.id)
+    const b = this.secondId !== null && this.ptPos.get(this.secondId)
+    if (!a || !b) return
+    const scale = Math.hypot(a.x - b.x, a.y - b.y) / this.pinchStartDist
+    this.lastPinchScale = scale // the commit value endPinch reports (ptPos is gone by then)
+    // Any real pinch (scale leaves the slop band) disarms the long-press.
+    if (Math.abs(scale - 1) > NAV.longPressScaleSlop) this.pinchMoved = true
+    this.h.onPinch?.(scale)
+  }
+
+  private endPinch(): void {
+    // Report the LAST LIVE scale: endPinch fires from pointerUp, which has already
+    // deleted the lifting pointer's ptPos entry, so recomputing from ptPos here always
+    // collapsed to 1 and pinch-out/-in never committed the overview (T7 bug). If both
+    // pointers are somehow still tracked, prefer the fresh geometry.
+    const a = this.primary && this.ptPos.get(this.primary.id)
+    const b = this.secondId !== null && this.ptPos.get(this.secondId)
+    const scale = a && b ? Math.hypot(a.x - b.x, a.y - b.y) / this.pinchStartDist : this.lastPinchScale
+    // A long-press already toggled the overview — don't also fire the pinch-end.
+    if (!this.longPressFired) this.h.onPinchEnd?.(scale)
+    if (this.primary) this.release(this.primary.id)
+    this.pinching = false
+    this.primary = null
+    this.secondId = null
+    this.pinchStartT = 0
+    this.pinchMoved = false
+    this.longPressFired = false
+  }
+
+  /** The single-pointer gesture is pre-empted by a second finger — refund it. */
+  private cancelPrimaryToPinch(): void {
+    const p = this.primary
+    if (p && p.locked !== null) {
+      this.h.onRelease?.(p.locked, { vx: 0, vy: 0, dx: p.lastX - p.downX, dy: p.lastY - p.downY })
+      this.release(p.id)
+    }
+  }
+
+  // ------------------------------------------------------------------ //
+  // Velocity history                                                   //
+  // ------------------------------------------------------------------ //
+
+  private resetHistory(s: PointerSample): void {
+    this.histCount = 0
+    this.histHead = 0
+    this.pushHistory(s)
+  }
+
+  private pushHistory(s: PointerSample): void {
+    this.histT[this.histHead] = s.t
+    this.histX[this.histHead] = s.x
+    this.histY[this.histHead] = s.y
+    this.histHead = (this.histHead + 1) % HISTORY
+    if (this.histCount < HISTORY) this.histCount++
+  }
+
+  /** Fling velocity (px/ms) over the last NAV.velocityWindowMs of samples. */
+  private velocityAt(tNow: number): { vx: number; vy: number } {
+    if (this.histCount < 2) return { vx: 0, vy: 0 }
+    const newestIdx = (this.histHead - 1 + HISTORY) % HISTORY
+    // Walk backward to the oldest sample still inside the velocity window.
+    let oldestIdx = newestIdx
+    for (let k = 1; k < this.histCount; k++) {
+      const idx = (this.histHead - 1 - k + HISTORY * 2) % HISTORY
+      if (tNow - this.histT[idx]! > NAV.velocityWindowMs) break
+      oldestIdx = idx
+    }
+    const dt = this.histT[newestIdx]! - this.histT[oldestIdx]!
     if (dt <= 0) return { vx: 0, vy: 0 }
-
-    return { vx: (endX - base.x) / dt, vy: (endY - base.y) / dt }
+    return {
+      vx: (this.histX[newestIdx]! - this.histX[oldestIdx]!) / dt,
+      vy: (this.histY[newestIdx]! - this.histY[oldestIdx]!) / dt,
+    }
   }
 
-  private readonly onWheel = (e: WheelEvent): void => {
-    // Sign convention: wheel-down (positive deltaY) = travel forward positive.
-    // Native deltaY is already positive on wheel-down, so we pass it through
-    // unmodified rather than inverting it.
-    this.emit({ type: 'wheel', delta: e.deltaY })
+  // ------------------------------------------------------------------ //
+  // DOM wiring — the only browser-touching code (never runs at import)  //
+  // ------------------------------------------------------------------ //
+
+  attach(el: HTMLElement): void {
+    this.el = el
+    this.capture = (id) => {
+      try {
+        el.setPointerCapture?.(id)
+      } catch {
+        /* jsdom / detached element — capture is a no-op */
+      }
+    }
+    this.release = (id) => {
+      try {
+        el.releasePointerCapture?.(id)
+      } catch {
+        /* already released */
+      }
+    }
+    const now = (): number =>
+      typeof performance !== 'undefined' ? performance.now() : Date.now()
+
+    const down = (e: Event): void => {
+      const p = e as PointerEvent
+      this.pointerDown({ id: p.pointerId, x: p.clientX, y: p.clientY, t: now() })
+    }
+    const move = (e: Event): void => {
+      const p = e as PointerEvent
+      this.pointerMove({ id: p.pointerId, x: p.clientX, y: p.clientY, t: now() })
+    }
+    const up = (e: Event): void => {
+      const p = e as PointerEvent
+      this.pointerUp({ id: p.pointerId, x: p.clientX, y: p.clientY, t: now() })
+    }
+    const cancel = (e: Event): void => {
+      const p = e as PointerEvent
+      this.pointerCancel(p.pointerId, now())
+    }
+    const wheel = (e: Event): void => {
+      const w = e as WheelEvent
+      e.preventDefault()
+      this.wheel(w.deltaY, now(), { ctrl: w.ctrlKey })
+    }
+    const auxclick = (e: Event): void => {
+      if ((e as MouseEvent).button === 1) this.wheelClick()
+    }
+
+    this.bound.push(
+      ['pointerdown', down],
+      ['pointermove', move],
+      ['pointerup', up],
+      ['pointercancel', cancel],
+      ['wheel', wheel],
+      ['auxclick', auxclick],
+    )
+    el.addEventListener('pointerdown', down)
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', up)
+    el.addEventListener('pointercancel', cancel)
+    el.addEventListener('wheel', wheel, { passive: false })
+    el.addEventListener('auxclick', auxclick)
+  }
+
+  detach(): void {
+    if (!this.el) return
+    for (const [type, fn] of this.bound) this.el.removeEventListener(type, fn)
+    this.bound.length = 0
+    this.el = null
+    this.capture = () => {}
+    this.release = () => {}
+  }
+
+  // — Test / verification hooks —
+  get isPinching(): boolean {
+    return this.pinching
+  }
+  get lockedAxis(): GestureAxis | null {
+    return this.primary?.locked ?? null
+  }
+  get wheelAccumulator(): number {
+    return this.wheelAccum
   }
 }

@@ -1,87 +1,47 @@
-import * as THREE from 'three'
-import { TIERS, detectInitialTier, type Tier } from './quality'
-
-export interface Ctx {
-  renderer: THREE.WebGLRenderer
-  scene: THREE.Scene
-  camera: THREE.PerspectiveCamera
-  canvas: HTMLCanvasElement
-}
-
-const FOV = 55
-const NEAR = 0.1
-// 220 (raised from 120 for map mode): the constellation overview parks the
-// camera ~50–90 units above the path, so the far end of the curve sits
-// 110–160 away and the enveloping sky sphere reaches out past 170 — at 120
-// both were far-clipped from exactly the map pose. Travel/dive views are
-// unaffected: scene fog fully saturates at 55, well inside either value.
-const FAR = 220
-const MAX_DPR = 2
-
-/** Tracks each ctx's current tier so both the resize handler and applyDpr agree on it. */
-const tierByCtx = new WeakMap<Ctx, Tier>()
-
-function computeDpr(tier: Tier): number {
-  return Math.min(window.devicePixelRatio, MAX_DPR) * TIERS[tier].dprScale
-}
-
-function layout(ctx: Ctx): void {
-  const tier = tierByCtx.get(ctx) ?? detectInitialTier()
-  const parent = ctx.canvas.parentElement ?? document.body
-  const width = parent.clientWidth || window.innerWidth
-  const height = parent.clientHeight || window.innerHeight
-
-  ctx.renderer.setPixelRatio(computeDpr(tier))
-  // updateStyle=false: CSS (#scene { width/height: 100% }) owns the on-screen size,
-  // this only controls the drawing-buffer resolution.
-  ctx.renderer.setSize(width, height, false)
-  ctx.camera.aspect = width / height
-  ctx.camera.updateProjectionMatrix()
-}
-
 /**
- * Creates the WebGL renderer, scene and camera. Fixed fov/near/far per spec.
- * Antialiasing and DPR scale start from the device's initial quality tier;
- * resizing is handled via a ResizeObserver on the canvas's parent element.
+ * The WebGLRenderer (spec §3 post, §11).
+ *
+ * ACESFilmicToneMapping @ exposure 0.75, sRGB output, DPR capped at 2. Tone
+ * mapping + sRGB encode are actually applied by post.ts's OutputPass when the
+ * EffectComposer path is active; setting them on the renderer keeps the values
+ * authoritative and correct for any direct (non-composer) render.
+ *
+ * WebGL cannot boot under jsdom, so this factory is only ever called from
+ * main.ts with a real canvas — never imported by unit tests.
  */
-export function createRenderer(canvas: HTMLCanvasElement): Ctx {
-  const tier = detectInitialTier()
+import { ACESFilmicToneMapping, SRGBColorSpace, WebGLRenderer } from 'three'
+import { RENDER } from '../feel/constants'
 
-  const renderer = new THREE.WebGLRenderer({
+export function createRenderer(canvas: HTMLCanvasElement): WebGLRenderer {
+  const renderer = new WebGLRenderer({
     canvas,
-    alpha: false,
-    antialias: tier > 0,
+    antialias: true, // MSAA on the default target; the composer path uses a multisampled RT (post.ts)
     powerPreference: 'high-performance',
+    stencil: false,
+    alpha: false,
   })
+  renderer.toneMapping = ACESFilmicToneMapping
+  renderer.toneMappingExposure = RENDER.toneMappingExposure
+  renderer.outputColorSpace = SRGBColorSpace
+  renderer.setPixelRatio(clampPixelRatio())
+  return renderer
+}
 
-  // ACES filmic tone mapping with a slightly-under-1 exposure is what pulls the
-  // frame down to the presskit's near-black navy void: it rolls off the metal's
-  // specular highlights (so the chrome shows dark facets + bright streaks rather
-  // than blowing to flat white) and tames the additive glow/dust so they read as
-  // contained accents instead of a full-frame wash.
-  renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = 0.75
-
-  const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(FOV, 1, NEAR, FAR)
-
-  const ctx: Ctx = { renderer, scene, camera, canvas }
-  tierByCtx.set(ctx, tier)
-
-  const target = canvas.parentElement ?? document.body
-  const observer = new ResizeObserver(() => layout(ctx))
-  observer.observe(target)
-
-  layout(ctx)
-
-  return ctx
+/** DPR bounded by the spec cap. */
+export function clampPixelRatio(deviceRatio = typeof window !== 'undefined' ? window.devicePixelRatio : 1): number {
+  return Math.min(deviceRatio || 1, RENDER.maxPixelRatio)
 }
 
 /**
- * Re-applies DPR (and re-lays-out size/aspect) for a new quality tier.
- * Call this from a QualityManager#onChange listener.
+ * Resize the drawing buffer. `updateStyle` is false — the canvas is sized to the
+ * full viewport by CSS; three only owns the backing-store resolution.
  */
-export function applyDpr(ctx: Ctx, tier: Tier): void {
-  tierByCtx.set(ctx, tier)
-  layout(ctx)
+export function resizeRenderer(
+  renderer: WebGLRenderer,
+  width: number,
+  height: number,
+  pixelRatio = clampPixelRatio(),
+): void {
+  renderer.setPixelRatio(pixelRatio)
+  renderer.setSize(width, height, false)
 }
