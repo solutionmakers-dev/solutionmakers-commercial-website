@@ -283,7 +283,9 @@ export class OrbitalRing {
       const a = (base + spread) * DEG
       const r = RING.radiusU - RING.tickBaseLengthU * 0.6
       _pos.set(Math.cos(a) * r, Math.sin(a) * r, 0)
-      _scl.set(0.5, subLen, 0.5)
+      // subLen scales ALL axes: a Y-only collapse leaves degenerate boxes that
+      // still rasterize as dark debris chips at tick 05 on non-ORRERY forms.
+      _scl.set(subLen, subLen, subLen)
       _m.compose(_pos, this.radialQuat(a, _quat), _scl)
       this.ticks.setMatrixAt(RING.tickCount + s, _m)
     }
