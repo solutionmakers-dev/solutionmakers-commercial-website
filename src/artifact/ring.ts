@@ -346,7 +346,10 @@ export class OrbitalRing {
   // Navigation                                                         //
   // ------------------------------------------------------------------ //
 
-  /** Snap the bezel to seat form `f` (no animation). */
+  /** Snap the bezel to seat form `f` (no animation). Also snaps opacity to the idle
+   * state and APPLIES it immediately: a snap-seat (boot / deep-link / DEV screenshot)
+   * is frozen with no update() to run the ramp, so the material opacity must be
+   * written here or a stale value (or a corrupted one) survives into the frame. */
   seat(f: number): void {
     this.activeForm = f
     this.bezelCurrentDeg = seatAngleFor(f)
@@ -354,9 +357,13 @@ export class OrbitalRing {
     this.seatedBezelDeg = this.bezelCurrentDeg
     this.morphing = false
     this.subTicksVisible = f === RING.subTickFormIndex
+    this.opacity = FEEL.ringOpacityIdle
+    this.opacityTarget = FEEL.ringOpacityIdle
+    this.opacityRampSpan = 0
     this.seatTickInstances()
     this.refreshTickEmissive()
     this.applyBezel()
+    this.applyOpacity()
   }
 
   /**
@@ -470,12 +477,19 @@ export class OrbitalRing {
     // — Opacity ramp (fixed DURATION: opacityRampMs regardless of span) —
     if (this.opacity !== this.opacityTarget) {
       this.opacity += (dtMs / RING.opacityRampMs) * this.opacityRampSpan
+      // Snap on reaching / overshooting the target; otherwise HARD-CLAMP into the
+      // valid [0,1] band. A bad frame timestamp can hand this a large negative dt
+      // (the first RAF under emulated GL runs ~1.7s behind performance.now); without
+      // the clamp the span-signed integration ran the opacity to −3.2, and material
+      // opacity < 0 makes the alpha factor (1−a) blow the ring to a flat white band
+      // (T4 review R1 blocking). Clamp toward target regardless of span sign.
       if (
-        (this.opacityRampSpan > 0 && this.opacity > this.opacityTarget) ||
-        (this.opacityRampSpan < 0 && this.opacity < this.opacityTarget) ||
-        this.opacityRampSpan === 0
+        (this.opacityRampSpan >= 0 && this.opacity >= this.opacityTarget) ||
+        (this.opacityRampSpan < 0 && this.opacity <= this.opacityTarget)
       ) {
         this.opacity = this.opacityTarget
+      } else {
+        this.opacity = Math.min(1, Math.max(0, this.opacity))
       }
       this.applyOpacity()
     }

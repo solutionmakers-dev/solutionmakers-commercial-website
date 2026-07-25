@@ -47,7 +47,7 @@ import { FORMS, FORM_IDS } from '../content/content'
 import { layoutForForm, type FormLayout } from '../artifact/forms'
 import { Choreographer, type Direction, type MorphMode } from '../artifact/choreographer'
 import { Idle } from '../artifact/idle'
-import { INK_DROP_PART_ID, type Artifact } from '../artifact/parts'
+import { INK_DROP_PART_ID, PART_COUNT, type Artifact, type PartTransform } from '../artifact/parts'
 import type { OrbitalRing } from '../artifact/ring'
 import type { StudioEnvironment } from '../studio/environment'
 import type { Bench } from '../overview/bench'
@@ -111,6 +111,26 @@ const _toCol = new Color()
 const _lerpCol = new Color()
 const ONE_SCALE = new Vector3(1, 1, 1)
 
+/** Front-centre parking pose of a focused ORRERY satellite (artifact-local; a layout
+ * position, kept inline with the forms.ts geometry-proportion precedent). Shared by
+ * the focus swing AND the hit-collider seat so a tap on the swung satellite lands. */
+const FOCUS_FRONT: [number, number, number] = [0, 0.06, 0.42]
+
+/** A mutable transform view fed to applyTransforms (never reallocated). */
+interface MutTransform {
+  p: number[]
+  q: number[]
+  s: number[]
+}
+
+/** Preallocated 70-transform buffer for the satellite-focus swing — zero per-frame
+ * allocation while the swing animates (binding convention). */
+const _focusOut: MutTransform[] = Array.from({ length: PART_COUNT }, () => ({
+  p: [0, 0, 0],
+  q: [0, 0, 0, 1],
+  s: [1, 1, 1],
+}))
+
 export class Orchestrator {
   readonly choreo: Choreographer
   readonly idle: Idle
@@ -151,9 +171,28 @@ export class Orchestrator {
   // — Sheet camera raise —
   private raiseTargetY = 0
   private raiseCurY = 0
+  private raiseAnimMs: number = NAV.sheetRaiseMs // the raise ease duration (reframe swaps in NAV.reframeMs)
+
+  // — Overview bench horizontal-drag parallax (spec §5) —
+  private benchDragParallax = 0
+
+  // — Tap press-ack scale dip (spec §5) —
+  private pressAckElapsed = Infinity // Infinity = inactive
+
+  // — Overview history: our own pushed entry, popped on a non-Back exit (spec §7) —
+  private suppressPop = false
 
   // — ORRERY satellite focus —
   private focusedSatellite: number | null = null
+  // Focus swing animation (spec §2, NAV.satelliteFocusMs): phase 0 = seated bud, 1 =
+  // satellite parked front-centre at 1.6×, core dimmed. Interpolated in updateFocus.
+  private focusPhase = 0
+  private focusTarget = 0
+  private focusPartIds: number[] = [] // parts of the focused satellite (endpoints precomputed)
+  private readonly focusFromP: number[] = [] // seated positions (flat xyz per focusPartIds entry)
+  private readonly focusFromS: number[] = []
+  private readonly focusToP: number[] = [] // front-centre positions
+  private readonly focusToS: number[] = []
 
   // — Overview streaming (ghost-select → recenter) —
   private streaming = false
@@ -282,8 +321,16 @@ export class Orchestrator {
    * (any overview / focus / sheet / camera raise is undone first). Used by the boot
    * seat, deep links, and the DEV screenshot seams — never by a gesture morph. */
   seatForm(index1to6: number): void {
+    // A hard re-seat (deep link) bypasses the closeSheet transition, so fire the
+    // sheet-close hook here or T5's sheet DOM would stay docked over the new form
+    // (T4 review R1). hardReset below clears the machine's sheet state.
+    if (this.state.isSheetOpen) this.hooks?.onCloseSheet?.(this.current)
     // Clean-slate the view so a seat is never contaminated by a prior overview/focus.
     this.focusedSatellite = null
+    this.focusPhase = 0
+    this.focusTarget = 0
+    this.benchDragParallax = 0
+    this.pressAckElapsed = Infinity
     this.artifact.materials.C.emissiveIntensity = MATERIALS.familyC.emissiveIntensity
     this.streaming = false
     this.bench.hideImmediate()
@@ -292,6 +339,7 @@ export class Orchestrator {
     this.recenterObject()
     this.raiseTargetY = 0
     this.raiseCurY = 0
+    this.raiseAnimMs = NAV.sheetRaiseMs
     this.camera.position.y = 0
     this.camera.updateProjectionMatrix()
 
@@ -324,6 +372,20 @@ export class Orchestrator {
     this.current = 6
   }
 
+  /**
+   * Compressed arrival on a deep-linked form (spec §10): seat the target's baseline
+   * then play the part-assembly so a shared link still gets an assembly intro (not an
+   * instant snap). Reduced-motion seats immediately (spec §9 — information, no
+   * choreography).
+   */
+  arriveOnForm(index: number): void {
+    this.seatForm(index)
+    if (this.reducedMotion) return
+    const layout = layoutForForm(FORMS[(((index - 1) % 6) + 6) % 6]!.id)
+    this.choreo.morphTo(layout.transforms, { targetIndex: index, direction: 1, mode: 'arrival' })
+    this.current = index
+  }
+
   /** Shortest forward / backward route + step count for from→to. */
   private routeTo(target: number): { direction: Direction; steps: number; layout: FormLayout } {
     const from = this.current
@@ -339,6 +401,9 @@ export class Orchestrator {
    */
   navTo(target: number, modeOverride?: MorphMode): void {
     if (target === this.current && !this.choreo.isMorphing) return
+    // A nav away from a focused ORRERY satellite unfocuses it (restore the seated pose,
+    // full core, orbit colliders) so the morph starts from the ORRERY baseline.
+    if (this.focusedSatellite !== null) this.completeUnfocus()
     const { direction, steps, layout } = this.routeTo(target)
     const wrap = direction === 1 && this.current === 6 && target === 1
     const retarget = this.choreo.isMorphing && !modeOverride
@@ -350,16 +415,20 @@ export class Orchestrator {
     this.current = target
   }
 
-  /** Next / previous form with wrap (swipe · wheel · arrows). */
+  /** Next / previous form with wrap (swipe · wheel · arrows). Inert in the overview —
+   * there the bench is the map; nav channels are gated (spec §5, T4 review R1). */
   stepForm(dir: Direction): void {
+    if (this.state.isOverview) return
     const target = ((((this.current - 1 + dir) % 6) + 6) % 6) + 1
     this.idle.notifySwiped()
     this.killInertia()
     this.navTo(target)
   }
 
-  /** Ring-tick / numeric-key jump — a direct standard-envelope tween (never chained). */
+  /** Ring-tick / numeric-key jump — a direct standard-envelope tween (never chained).
+   * Inert in the overview (ghost-select is the overview's jump — spec §5, §7). */
   jumpTo(target: number): void {
+    if (this.state.isOverview) return
     if (target === this.current && !this.choreo.isMorphing) return
     this.idle.notifySwiped()
     this.killInertia()
@@ -377,6 +446,14 @@ export class Orchestrator {
   }
 
   private handleDrag(axis: 'vertical' | 'horizontal', s: DragSample): void {
+    // In the overview: horizontal drag = gentle bench parallax, vertical swipes inert
+    // (spec §5). Never rotate the mini object or scrub a morph here (T4 review R1).
+    if (this.state.isOverview) {
+      if (axis === 'horizontal') {
+        this.benchDragParallax = Math.max(-1, Math.min(1, this.benchDragParallax + s.ddx * BENCH.dragParallaxPerPx))
+      }
+      return
+    }
     if (axis === 'horizontal') {
       this.artifact.root.rotation.y += s.ddx * FEEL.rotateGainDegPerPx * DEG
       return
@@ -398,6 +475,11 @@ export class Orchestrator {
   }
 
   private handleRelease(axis: 'vertical' | 'horizontal', s: ReleaseSample): void {
+    // Overview gates both channels: no object rotation/fling, no scrub commit (spec §5).
+    if (this.state.isOverview) {
+      this.scrubStarted = false
+      return
+    }
     if (axis === 'horizontal') {
       const degPerS = s.vx * FEEL.rotateGainDegPerPx * 1000
       this.spinVelDegPerS = Math.max(
@@ -408,16 +490,21 @@ export class Orchestrator {
       return
     }
     if (!this.scrubStarted) return
-    const dirOfRelease: Direction = s.dy < 0 ? 1 : -1
-    const committed =
-      Math.abs(s.dy) >= FEEL.swipeCommitDistancePx ||
-      Math.abs(s.vy) >= FEEL.swipeCommitVelocityPxPerMs
-    if (committed && dirOfRelease === this.scrubDir) this.commitScrub()
+    // Commit only when the finger's DISPLACEMENT or its release FLICK agrees with the
+    // scrub direction. Checking displacement sign alone let a back-flick (scrubbed
+    // down, flicked up at release) commit on |vy| — the fling opposed the scrub
+    // (T4 review R1). Each path now carries its own direction check.
+    const dispDir: Direction = s.dy < 0 ? 1 : -1
+    const velDir: Direction = s.vy < 0 ? 1 : -1
+    const distCommit = Math.abs(s.dy) >= FEEL.swipeCommitDistancePx && dispDir === this.scrubDir
+    const velCommit = Math.abs(s.vy) >= FEEL.swipeCommitVelocityPxPerMs && velDir === this.scrubDir
+    if (distCommit || velCommit) this.commitScrub()
     else this.refundScrub()
     this.scrubStarted = false
   }
 
   private handleWheelScrub(progress: number, dir: Direction): void {
+    if (this.state.isOverview) return // nav channels gated in the overview (spec §5)
     this.idle.notifySwiped()
     this.scrubDir = dir
     this.scrubTarget = ((((this.current - 1 + dir) % 6) + 6) % 6) + 1
@@ -458,10 +545,15 @@ export class Orchestrator {
 
   enterOverview(): void {
     if (this.state.isOverview) return
-    // Never explode a half-configured object (spec §5): fast-forward a live morph.
-    if (this.choreo.isMorphing) this.choreo.update(this.choreo.lockMs)
+    // Legality FIRST (T4 review R1): a rejected pinch — e.g. from sheetOpen, where
+    // 'overview' is not a legal target — must NOT snap the under-sheet morph.
     if (!this.state.enterOverview()) return
+    // Never explode a half-configured object (spec §5): quick-finish a live morph over
+    // pinchFastForwardMs so the mini finishes assembling at its station during the fade.
+    if (this.choreo.state === 'morphing') this.choreo.fastForward(FEEL.pinchFastForwardMs)
+    this.killInertia()
     this.idle.notifySwiped()
+    this.benchDragParallax = 0
     this.bench.setCurrentForm(this.current)
     this.bench.setAccent(FORMS[this.current - 1]!.accent)
     this.bench.setOpen(true)
@@ -474,14 +566,27 @@ export class Orchestrator {
     this.ring.root.visible = false
   }
 
-  exitOverview(): void {
+  /** Exit the overview. `fromPop` = the exit was driven by browser Back (the history
+   * entry is already gone); any other caller consumes the pushed entry (spec §7). */
+  exitOverview(fromPop = false): void {
     if (!this.state.isOverview) return
     this.state.exitOverview()
     this.bench.setOpen(false)
     this.env.setDim(1)
     this.ring.root.visible = true
     this.ring.setOpacityState('idle')
+    this.benchDragParallax = 0
     this.recenterObject()
+    this.popOverviewHistory(fromPop)
+  }
+
+  /** Consume the history entry enterOverview pushed, unless Back already popped it —
+   * else stray entries accumulate and the first Back after a pinch/Esc/tap exit is
+   * swallowed (spec §7, T4 review R1). */
+  private popOverviewHistory(fromPop: boolean): void {
+    if (fromPop || typeof history === 'undefined') return
+    this.suppressPop = true // the resulting popstate is ours — don't re-run the exit
+    history.back()
   }
 
   /** Ghost-select in the overview: stream the parts into that station reconfiguring,
@@ -500,6 +605,8 @@ export class Orchestrator {
     this.streamElapsed = 0
     this.bench.setOpen(false)
     this.state.selectOverview(target)
+    // The overview is now closing into a morph — consume its pushed history entry too.
+    this.popOverviewHistory(false)
     const { direction, steps, layout } = this.routeTo(target)
     this.choreo.morphTo(layout.transforms, { targetIndex: target, direction, mode: 'standard' })
     this.ring.morphTo(target, direction, steps, this.choreo.lockMs)
@@ -510,6 +617,10 @@ export class Orchestrator {
     this.recenterObject()
     this.state.lockMorph()
     this.env.setDim(1)
+    // Restore the orbital ring hidden by enterOverview — the NORMAL ghost-select path
+    // never did, leaving the only persistent nav UI gone after a stream-lock (T4
+    // review R1 blocking 3).
+    this.ring.root.visible = true
     this.ring.setOpacityState('idle')
     this.streaming = false
   }
@@ -525,6 +636,7 @@ export class Orchestrator {
 
   openSheet(form: number, satelliteId?: string): void {
     if (!this.state.openSheet(form)) return
+    this.raiseAnimMs = NAV.sheetRaiseMs
     this.raiseTargetY = NAV.sheetRaiseVh * this.viewportWorldHeight()
     this.idle.setSheetOpen(true)
     this.ring.setOpacityState('sheet')
@@ -533,6 +645,7 @@ export class Orchestrator {
 
   closeSheet(): void {
     if (!this.state.closeSheet()) return
+    this.raiseAnimMs = NAV.sheetRaiseMs
     this.raiseTargetY = 0
     this.idle.setSheetOpen(false)
     this.ring.setOpacityState('idle')
@@ -540,38 +653,99 @@ export class Orchestrator {
     this.hooks?.onCloseSheet?.(this.current)
   }
 
-  /** Focus one ORRERY satellite: swing front-centre, scale 1.6×, dim the core 40%. */
+  /** Focus one ORRERY satellite: SWING it front-centre / scale 1.6× / dim the core 40%
+   * over NAV.satelliteFocusMs (spec §2). The hit-collider follows to the front so a
+   * second tap on the swung satellite opens its venture (T4 review R1 blocking 4). */
   focusSatellite(index: number): void {
     const rd = layoutForForm('rd')
     const sat = rd.satellites?.[index]
     if (!sat) return
-    const c = this.centroid(rd, sat.partIds)
-    const front: [number, number, number] = [0, 0.06, 0.42]
-    const k = NAV.satelliteFocusScale
-    const override = rd.transforms.map((t) => ({
-      p: [...t.p] as [number, number, number],
-      q: t.q,
-      s: t.s,
-    }))
-    for (const id of sat.partIds) {
-      const t = rd.transforms[id]!
-      override[id] = {
-        p: [front[0] + (t.p[0] - c[0]) * k, front[1] + (t.p[1] - c[1]) * k, front[2] + (t.p[2] - c[2]) * k],
-        q: t.q,
-        s: [t.s[0] * k, t.s[1] * k, t.s[2] * k],
-      }
-    }
-    this.artifact.applyTransforms(override)
-    this.artifact.materials.C.emissiveIntensity =
-      MATERIALS.familyC.emissiveIntensity * NAV.satelliteCoreDim
+    this.prepareFocusEndpoints(rd, sat.partIds)
     this.focusedSatellite = index
+    this.focusTarget = 1
+    this.seatSpecialColliders(5) // reseat: the focused satellite's collider moves to FOCUS_FRONT
+    if (this.reducedMotion) this.settleFocus()
   }
 
+  /** Begin returning a focused satellite to its orbit (animated over satelliteFocusMs). */
   unfocusSatellite(): void {
     if (this.focusedSatellite === null) return
+    this.focusTarget = 0
+    if (this.reducedMotion) this.settleFocus()
+  }
+
+  /** Precompute the focused satellite's per-part from/to endpoints (front-centre park)
+   * once per focus, so the per-frame swing allocates nothing (binding convention). */
+  private prepareFocusEndpoints(rd: FormLayout, partIds: number[]): void {
+    const c = this.centroid(rd, partIds)
+    const k = NAV.satelliteFocusScale
+    this.focusPartIds = partIds
+    this.focusFromP.length = 0
+    this.focusFromS.length = 0
+    this.focusToP.length = 0
+    this.focusToS.length = 0
+    for (const id of partIds) {
+      const t = rd.transforms[id]!
+      this.focusFromP.push(t.p[0], t.p[1], t.p[2])
+      this.focusFromS.push(t.s[0], t.s[1], t.s[2])
+      this.focusToP.push(FOCUS_FRONT[0] + (t.p[0] - c[0]) * k, FOCUS_FRONT[1] + (t.p[1] - c[1]) * k, FOCUS_FRONT[2] + (t.p[2] - c[2]) * k)
+      this.focusToS.push(t.s[0] * k, t.s[1] * k, t.s[2] * k)
+    }
+  }
+
+  /** Advance the focus swing by dt and write the interpolated pose (spec §2). */
+  private updateFocus(dtMs: number): void {
+    if (this.focusPhase === this.focusTarget) return
+    const dir = Math.sign(this.focusTarget - this.focusPhase)
+    this.focusPhase = Math.max(0, Math.min(1, this.focusPhase + dir * (dtMs / NAV.satelliteFocusMs)))
+    this.applyFocus(this.focusPhase)
+    if (this.focusPhase === 0 && this.focusTarget === 0) this.completeUnfocus()
+  }
+
+  /** Snap the swing to its target (reduced motion + DEV screenshot seam). */
+  settleFocus(): void {
+    if (this.focusPhase !== this.focusTarget) {
+      this.focusPhase = this.focusTarget
+      this.applyFocus(this.focusPhase)
+    }
+    if (this.focusPhase === 0 && this.focusedSatellite !== null) this.completeUnfocus()
+  }
+
+  /** Write the ORRERY pose with the focused satellite lerped from→to by `phase`, and
+   * the core emissive dimmed proportionally. Reuses the preallocated _focusOut buffer. */
+  private applyFocus(phase: number): void {
+    const base = layoutForForm('rd').transforms
+    for (let id = 0; id < PART_COUNT; id++) {
+      const t = base[id]!
+      const o = _focusOut[id]!
+      o.p[0] = t.p[0]; o.p[1] = t.p[1]; o.p[2] = t.p[2]
+      o.q[0] = t.q[0]; o.q[1] = t.q[1]; o.q[2] = t.q[2]; o.q[3] = t.q[3]
+      o.s[0] = t.s[0]; o.s[1] = t.s[1]; o.s[2] = t.s[2]
+    }
+    for (let i = 0; i < this.focusPartIds.length; i++) {
+      const o = _focusOut[this.focusPartIds[i]!]!
+      const j = i * 3
+      o.p[0] = this.focusFromP[j]! + (this.focusToP[j]! - this.focusFromP[j]!) * phase
+      o.p[1] = this.focusFromP[j + 1]! + (this.focusToP[j + 1]! - this.focusFromP[j + 1]!) * phase
+      o.p[2] = this.focusFromP[j + 2]! + (this.focusToP[j + 2]! - this.focusFromP[j + 2]!) * phase
+      o.s[0] = this.focusFromS[j]! + (this.focusToS[j]! - this.focusFromS[j]!) * phase
+      o.s[1] = this.focusFromS[j + 1]! + (this.focusToS[j + 1]! - this.focusFromS[j + 1]!) * phase
+      o.s[2] = this.focusFromS[j + 2]! + (this.focusToS[j + 2]! - this.focusFromS[j + 2]!) * phase
+    }
+    this.artifact.applyTransforms(_focusOut as unknown as readonly PartTransform[])
+    const dim = 1 - (1 - NAV.satelliteCoreDim) * phase
+    this.artifact.materials.C.emissiveIntensity = MATERIALS.familyC.emissiveIntensity * dim
+  }
+
+  /** Restore the seated ORRERY + full core glow + orbit colliders (swing done at 0). */
+  private completeUnfocus(): void {
     this.artifact.applyTransforms(layoutForForm('rd').transforms)
     this.artifact.materials.C.emissiveIntensity = MATERIALS.familyC.emissiveIntensity
     this.focusedSatellite = null
+    this.focusPhase = 0
+    this.focusTarget = 0
+    this.focusPartIds = []
+    this.seatSpecialColliders(5)
   }
 
   private centroid(layout: FormLayout, ids: number[]): [number, number, number] {
@@ -651,11 +825,41 @@ export class Orchestrator {
   }
 
   private routeObjectTap(): void {
-    if (this.state.isMorphing) {
+    // Any assembly/morph in flight — nav 'morphing' OR the vestigial-idle ARRIVAL
+    // assembly (nav stays 'idle' through it) — gates the tap by morph progress
+    // (spec §5, §9). A raw nav-mode check let a tap at t≈0.3s open the sheet over a
+    // half-assembled scatter (T4 review R1).
+    if (this.choreo.state === 'morphing') {
       if (this.choreo.progress < FEEL.tapIgnoreUntilMorphProgress) return
+      this.triggerPressAck()
       this.openSheet(this.current)
-    } else if (this.state.mode === 'idle') {
+      return
+    }
+    if (this.state.mode === 'idle') {
+      this.triggerPressAck()
       this.openSheet(this.current)
+    }
+  }
+
+  /** Momentary tap press-ack: dip the object to pressAckScale and spring back over
+   * pressAckMs (spec §5). Only fires on an object tap that lands in the normal view. */
+  private triggerPressAck(): void {
+    if (!this.state.isOverview && !this.streaming) this.pressAckElapsed = 0
+  }
+
+  private updatePressAck(dtMs: number): void {
+    if (this.pressAckElapsed === Infinity) return
+    if (this.state.isOverview || this.streaming) {
+      this.pressAckElapsed = Infinity // overview/streaming own the object scale — abort the ack
+      return
+    }
+    this.pressAckElapsed += dtMs
+    const t = Math.min(1, this.pressAckElapsed / NAV.pressAckMs)
+    const dip = Math.sin(Math.PI * t) // 0 → 1 → 0 over pressAckMs
+    this.artifact.root.scale.setScalar(1 - (1 - NAV.pressAckScale) * dip)
+    if (t >= 1) {
+      this.artifact.root.scale.setScalar(1)
+      this.pressAckElapsed = Infinity
     }
   }
 
@@ -696,7 +900,15 @@ export class Orchestrator {
         return true
       default:
         if (/^[1-6]$/.test(key)) {
-          this.jumpTo(Number(key))
+          const n = Number(key)
+          // In the overview a digit selects that station's ghost (the overview's jump);
+          // the raw jumpTo path is gated off there (spec §5, §7, T4 review R1).
+          if (this.state.isOverview) {
+            if (n === this.current) this.exitOverview()
+            else this.selectGhost(n)
+          } else {
+            this.jumpTo(n)
+          }
           return true
         }
         return false
@@ -707,14 +919,31 @@ export class Orchestrator {
   // Deep links (spec §10)                                              //
   // ------------------------------------------------------------------ //
 
-  applyHash(hash: string): void {
+  /**
+   * Apply a location hash (spec §10). `initial` = the boot-time / first application:
+   *   • no hash        → the normal home arrival (reduced motion is already seated)
+   *   • #/<form>       → a COMPRESSED ARRIVAL on that form (assembly, not a snap)
+   *   • #/overview     → open the bench
+   * A later runtime hashchange (initial = false) morphs to the linked form / toggles
+   * the overview, never replaying an arrival.
+   */
+  applyHash(hash: string, initial = false): void {
     const link = parseDeepLink(hash)
-    if (!link) return
+    if (!link) {
+      if (initial && !this.reducedMotion) this.arrive()
+      return
+    }
     if (link.kind === 'overview') {
       this.enterOverview()
-    } else if (link.index !== this.current) {
+      return
+    }
+    if (initial) {
+      this.arriveOnForm(link.index)
+      return
+    }
+    if (link.index !== this.current) {
       if (this.state.isOverview) this.exitOverview()
-      this.seatForm(link.index)
+      this.navTo(link.index)
     }
   }
 
@@ -734,6 +963,8 @@ export class Orchestrator {
 
     this.choreo.update(dtMs)
     this.ring.update(dtMs)
+    // Satellite-focus swing (spec §2) — advances the front-centre park + core dim.
+    this.updateFocus(dtMs)
     // Idle pauses while a satellite is focused (its static override must survive), while
     // a ghost-select streams, and in the overview (else its light-breathing would undo
     // the setDim and its drift would spin the mini object on the bench).
@@ -741,9 +972,16 @@ export class Orchestrator {
       this.idle.update(dtMs)
     }
 
+    // Overview horizontal-drag parallax eases back toward centre when not being dragged.
+    if (this.benchDragParallax !== 0) {
+      this.benchDragParallax += (0 - this.benchDragParallax) * FEEL.tiltSmoothingLerp
+      if (Math.abs(this.benchDragParallax) < 1e-3) this.benchDragParallax = 0
+    }
+
     this.updateTilt(dtMs)
     this.updateSheetRaise(dtMs)
     this.updateStreaming(dtMs)
+    this.updatePressAck(dtMs)
     // Always advance the bench fade so an exitOverview fade-out completes even after
     // the mode has already left 'overview' (no-op once opacity == target).
     this.bench.update(dtMs)
@@ -765,12 +1003,15 @@ export class Orchestrator {
     const scale = this.state.isOverview ? NAV.tiltOverviewScale : 1
     this.env.setTilt(this.curTiltX * scale, this.curTiltY * scale)
     this.ring.root.rotation.z = this.curTiltX * NAV.tiltRingMultiplier * scale * DEG
-    if (this.state.isOverview) this.bench.setParallax(this.curTiltX * scale, this.curTiltY * scale)
+    // Overview: compose the tilt parallax with the horizontal-drag parallax (spec §5).
+    if (this.state.isOverview) {
+      this.bench.setParallax(this.curTiltX * scale + this.benchDragParallax, this.curTiltY * scale)
+    }
   }
 
   private updateSheetRaise(dtMs: number): void {
     if (this.raiseCurY === this.raiseTargetY) return
-    this.raiseCurY += (dtMs / NAV.sheetRaiseMs) * (this.raiseTargetY - this.raiseCurY)
+    this.raiseCurY += (dtMs / this.raiseAnimMs) * (this.raiseTargetY - this.raiseCurY)
     if (Math.abs(this.raiseTargetY - this.raiseCurY) < 1e-4) this.raiseCurY = this.raiseTargetY
     // Raise the object in frame by lowering the camera.
     this.camera.position.y = -this.raiseCurY
@@ -841,7 +1082,10 @@ export class Orchestrator {
     if (formIndex === 5) {
       const rd = layoutForForm('rd')
       rd.satellites?.forEach((sat, i) => {
-        seat(this.centroid(rd, sat.partIds), { kind: 'satellite', index: i })
+        // A focused satellite's collider parks at FOCUS_FRONT so a second tap on the
+        // SWUNG satellite opens its venture, not the core (T4 review R1 blocking 4).
+        const pos = i === this.focusedSatellite ? FOCUS_FRONT : this.centroid(rd, sat.partIds)
+        seat(pos, { kind: 'satellite', index: i })
       })
       seat([0, 0, 0], { kind: 'core' })
     } else if (formIndex === 6) {
@@ -889,7 +1133,13 @@ export class Orchestrator {
     this.detachers.push(() => window.removeEventListener('hashchange', onHash))
 
     const onPop = (): void => {
-      if (this.state.isOverview) this.exitOverview()
+      // A popstate we triggered ourselves (history.back() in popOverviewHistory) must
+      // not re-run the exit — just consume the flag (spec §7, T4 review R1).
+      if (this.suppressPop) {
+        this.suppressPop = false
+        return
+      }
+      if (this.state.isOverview) this.exitOverview(true) // Back already popped the entry
     }
     window.addEventListener('popstate', onPop)
     this.detachers.push(() => window.removeEventListener('popstate', onPop))
@@ -898,17 +1148,25 @@ export class Orchestrator {
     if (this.requestTilt) {
       const grant = (): void => {
         void this.requestTilt!().then((ok) => {
-          if (ok) window.addEventListener('deviceorientation', onOrient)
+          if (ok) {
+            window.addEventListener('deviceorientation', onOrient)
+            this.detachers.push(() => window.removeEventListener('deviceorientation', onOrient))
+          }
         })
         el.removeEventListener('pointerdown', grant)
       }
       el.addEventListener('pointerdown', grant, { once: true })
+      // Register the grant listener for detach too, or it leaks if detach() runs
+      // before the first tap (T4 review R1).
+      this.detachers.push(() => el.removeEventListener('pointerdown', grant))
     } else if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
       window.addEventListener('deviceorientation', onOrient)
       this.detachers.push(() => window.removeEventListener('deviceorientation', onOrient))
     }
 
-    if (typeof location !== 'undefined' && location.hash) this.applyHash(location.hash)
+    // Boot-time hash: home arrival, a compressed arrival on the linked form, or the
+    // overview (spec §9, §10). Handles the deep-link assembly that main.ts no longer does.
+    if (typeof location !== 'undefined') this.applyHash(location.hash, true)
   }
 
   detach(): void {
@@ -917,9 +1175,14 @@ export class Orchestrator {
     this.gestures.detach()
   }
 
-  /** Reframe on resize / orientation: cancel a live scrub with a refund (spec §5). */
+  /** Reframe on resize / orientation (spec §5): cancel the active gesture with a refund,
+   * then re-fit the framing over NAV.reframeMs (the sheet-raise re-fit animates, never
+   * teleports). Also cancels the pointer session so the next move does not restart the
+   * scrub the refund just cancelled (T4 review R1). */
   reframe(): void {
     this.refundScrub()
+    this.gestures.cancel()
+    this.raiseAnimMs = NAV.reframeMs
     if (this.raiseTargetY !== 0) this.raiseTargetY = NAV.sheetRaiseVh * this.viewportWorldHeight()
   }
 

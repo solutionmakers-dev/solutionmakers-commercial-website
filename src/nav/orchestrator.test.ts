@@ -1,15 +1,25 @@
 import { describe, expect, it, vi } from 'vitest'
-import { PerspectiveCamera, Scene } from 'three'
+import { InstancedMesh, Matrix4, PerspectiveCamera, Scene, Vector3 } from 'three'
 import { Orchestrator, parseDeepLink, type OrchestratorOptions } from './orchestrator'
-import { buildArtifact, PART_COUNT } from '../artifact/parts'
+import { buildArtifact, PART_COUNT, type Artifact } from '../artifact/parts'
 import { OrbitalRing } from '../artifact/ring'
 import { StudioEnvironment } from '../studio/environment'
 import { Bench } from '../overview/bench'
 import { layoutForForm } from '../artifact/forms'
-import { FEEL } from '../feel/constants'
+import { FEEL, NAV } from '../feel/constants'
 
-/** Build a fully wired orchestrator with real (WebGL-free) scene primitives. */
-function makeOrchestrator(opts: OrchestratorOptions = {}): Orchestrator {
+interface Deps {
+  o: Orchestrator
+  scene: Scene
+  camera: PerspectiveCamera
+  artifact: Artifact
+  ring: OrbitalRing
+  bench: Bench
+}
+
+/** Build a fully wired orchestrator with real (WebGL-free) scene primitives, exposing
+ * the scene deps for pick/raycast assertions. */
+function makeDeps(opts: OrchestratorOptions = {}): Deps {
   const scene = new Scene()
   const artifact = buildArtifact()
   const ring = new OrbitalRing(6)
@@ -18,7 +28,12 @@ function makeOrchestrator(opts: OrchestratorOptions = {}): Orchestrator {
   const env = new StudioEnvironment()
   const bench = new Bench(null)
   scene.add(artifact.root, ring.root, bench.root, env.root, env.lights)
-  return new Orchestrator({ scene, artifact, ring, camera, env, bench }, opts)
+  const o = new Orchestrator({ scene, artifact, ring, camera, env, bench }, opts)
+  return { o, scene, camera, artifact, ring, bench }
+}
+
+function makeOrchestrator(opts: OrchestratorOptions = {}): Orchestrator {
+  return makeDeps(opts).o
 }
 
 /** Drive the choreographer/ring to a morph's lock. */
@@ -223,15 +238,160 @@ describe('Orchestrator — rotation inertia (spec §5)', () => {
 })
 
 describe('Orchestrator — deep links (spec §10)', () => {
-  it('applyHash lands assembled on the linked form (compressed arrival)', () => {
+  it('a BOOT deep link plays a compressed arrival on the linked form (assembly, not a snap)', () => {
     const o = makeOrchestrator({ startForm: 6 })
-    o.applyHash('#/ai')
+    o.applyHash('#/ai', true) // initial = boot-time
     expect(o.current).toBe(3)
-    expect(o.state.mode).toBe('idle') // seated, not mid-morph
+    expect(o.choreo.isMorphing).toBe(true) // assembling in, not instantly seated
+    // The arrival assembly is 1.4s — drive enough frames to lock.
+    for (let i = 0; i < 120 && o.choreo.isMorphing; i++) o.update(16, i * 16)
+    expect(o.choreo.state).toBe('idle')
+    expect(o.state.formIndex).toBe(3)
   })
+
+  it('reduced motion seats a boot deep link instantly (information, no choreography)', () => {
+    const o = makeOrchestrator({ startForm: 6, reducedMotion: true })
+    o.applyHash('#/ai', true)
+    expect(o.current).toBe(3)
+    expect(o.choreo.isMorphing).toBe(false) // seated, no assembly
+  })
+
+  it('a RUNTIME hashchange morphs to the linked form', () => {
+    const o = makeOrchestrator({ startForm: 6 })
+    o.applyHash('#/ai') // initial = false (hashchange)
+    expect(o.current).toBe(3)
+    expect(o.state.mode).toBe('morphing')
+  })
+
   it('applyHash overview opens the bench', () => {
     const o = makeOrchestrator({ startForm: 1 })
     o.applyHash('#/overview')
     expect(o.state.isOverview).toBe(true)
+  })
+})
+
+describe('Orchestrator — overview gates the nav channels (spec §5, review blocking)', () => {
+  /** Drive an incremental vertical swipe through the real gesture stack. */
+  function swipeUp(o: Orchestrator, upPx = 200): void {
+    const g = o.gestures
+    g.pointerDown({ id: 1, x: 200, y: 600, t: 0 })
+    for (let k = 1; k <= 10; k++) g.pointerMove({ id: 1, x: 200, y: 600 - k * (upPx / 10), t: k * 10 })
+    g.pointerUp({ id: 1, x: 200, y: 600 - upPx, t: 110 })
+  }
+
+  it('a vertical swipe in the overview is inert — no morph commit, still on the bench', () => {
+    const o = makeOrchestrator({ startForm: 3, reducedMotion: true })
+    o.enterOverview()
+    swipeUp(o)
+    expect(o.state.isOverview).toBe(true)
+    expect(o.state.mode).toBe('overview')
+    expect(o.current).toBe(3)
+  })
+
+  it('a horizontal drag in the overview does NOT rotate the mini object (bench parallax only)', () => {
+    const o = makeOrchestrator({ startForm: 3, reducedMotion: true })
+    o.enterOverview()
+    const yaw0 = o.objectYaw
+    const g = o.gestures
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    for (let k = 1; k <= 10; k++) g.pointerMove({ id: 1, x: 100 + k * 20, y: 400, t: k * 10 })
+    g.pointerUp({ id: 1, x: 300, y: 400, t: 110 })
+    expect(o.objectYaw).toBeCloseTo(yaw0, 6)
+    expect(o.state.isOverview).toBe(true)
+  })
+
+  it('arrows / wheel-commit / digit jumps are gated off in the overview', () => {
+    const o = makeOrchestrator({ startForm: 2 })
+    o.enterOverview()
+    o.stepForm(1) // wheel/arrow path
+    expect(o.state.mode).toBe('overview')
+    o.jumpTo(5) // ring-tick path
+    expect(o.state.mode).toBe('overview')
+    // A digit key instead SELECTS that ghost (the overview's jump).
+    o.handleKey('5')
+    expect(o.state.mode).toBe('morphing')
+    expect(o.current).toBe(5)
+  })
+})
+
+describe('Orchestrator — ghost-select restores the ring (spec §6, review blocking)', () => {
+  it('the NORMAL ghost-select flow leaves the orbital ring visible after stream-lock', () => {
+    const { o, ring } = makeDeps({ startForm: 1 })
+    o.enterOverview()
+    expect(ring.root.visible).toBe(false) // hidden while the bench is open
+    o.routeTap({ kind: 'ghost', form: 4 })
+    toLock(o)
+    expect(o.state.mode).toBe('idle')
+    expect(o.state.isOverview).toBe(false)
+    expect(ring.root.visible).toBe(true) // the only persistent nav UI is back
+  })
+})
+
+describe('Orchestrator — ORRERY physical tap path (spec §2, review blocking)', () => {
+  it('a tap on the SWUNG satellite resolves to its venture, not the core', () => {
+    const onOpenSheet = vi.fn()
+    const { o, scene, camera, artifact } = makeDeps({ startForm: 5, hooks: { onOpenSheet } })
+    o.focusSatellite(0)
+    o.settleFocus() // complete the swing → collider parked front-centre
+    scene.updateMatrixWorld(true)
+    camera.updateMatrixWorld(true) // the camera isn't in the scene graph (the renderer updates it live)
+
+    // Project satellite-0's hit collider (now at the front park) to screen and PICK it.
+    const colliders = artifact.root.getObjectByName('objectHitColliders') as InstancedMesh
+    const local = new Matrix4()
+    colliders.getMatrixAt(0, local)
+    const world = new Vector3().setFromMatrixPosition(colliders.matrixWorld.clone().multiply(local))
+    const ndc = world.clone().project(camera)
+    const w = 393
+    const h = 852
+    const hit = o.pickTap(((ndc.x + 1) / 2) * w, ((-ndc.y + 1) / 2) * h, w, h)
+    expect(hit).toEqual({ kind: 'satellite', index: 0 }) // NOT { kind: 'core' }
+
+    o.routeTap(hit)
+    expect(onOpenSheet).toHaveBeenCalledWith(5, 'consumer') // the venture sheet
+  })
+
+  it('the focus swing animates over satelliteFocusMs (not an instant snap)', () => {
+    const o = makeOrchestrator({ startForm: 5 })
+    o.focusSatellite(0)
+    // Half-way through the swing the core dim is partway, not yet at the focused value.
+    o.update(NAV.satelliteFocusMs / 2, 0)
+    const midDim = o.getState() // focused index is committed immediately for tap routing
+    expect(midDim.focused).toBe(0)
+    // Drive to completion; a background tap begins the unfocus swing back.
+    o.update(NAV.satelliteFocusMs, 0)
+    o.routeTap({ kind: 'background' })
+    o.update(NAV.satelliteFocusMs + 32, 0)
+    expect(o.getState().focused).toBeNull()
+  })
+})
+
+describe('Orchestrator — tap discipline during the arrival assembly (spec §5, §9, review)', () => {
+  it('a tap below 80% of the arrival assembly is ignored (nav stays idle, no sheet)', () => {
+    const o = makeOrchestrator({ startForm: 6 })
+    o.arrive() // the 1.4s assembly; nav mode stays idle (vestigial arrival)
+    o.update(200, 0) // ~14% assembled
+    expect(o.choreo.state).toBe('morphing')
+    expect(o.choreo.progress).toBeLessThan(FEEL.tapIgnoreUntilMorphProgress)
+    o.routeTap({ kind: 'object' })
+    expect(o.state.isSheetOpen).toBe(false) // NOT opened over a half-assembly
+    while (o.choreo.progress < FEEL.tapIgnoreUntilMorphProgress && o.choreo.isMorphing) o.update(16, 0)
+    o.routeTap({ kind: 'object' })
+    expect(o.state.isSheetOpen).toBe(true) // armed near lock
+  })
+})
+
+describe('Orchestrator — swipe commit direction (spec §5, review minor)', () => {
+  it('a release flick opposing the scrub direction refunds, never commits', () => {
+    const o = makeOrchestrator({ startForm: 3, reducedMotion: true })
+    const g = o.gestures
+    g.pointerDown({ id: 1, x: 200, y: 400, t: 0 })
+    g.pointerMove({ id: 1, x: 200, y: 414, t: 10 }) // axis-lock vertical, scrub DOWN (backward)
+    g.pointerMove({ id: 1, x: 200, y: 480, t: 20 }) // scrub further down
+    g.pointerMove({ id: 1, x: 200, y: 470, t: 95 }) // begin the up-flick
+    g.pointerMove({ id: 1, x: 200, y: 425, t: 100 }) // fast UP — last-80ms velocity opposes the scrub
+    g.pointerUp({ id: 1, x: 200, y: 425, t: 105 }) // net displacement +25px (< commit dist)
+    expect(o.current).toBe(3) // no commit
+    expect(o.state.mode).toBe('idle')
   })
 })

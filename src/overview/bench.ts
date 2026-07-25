@@ -77,7 +77,10 @@ export class Bench {
   private open = false
 
   private readonly labels: HTMLElement[] = []
-  private readonly labelState: Array<{ left: string; top: string; opacity: string }> = []
+  // Last WRITTEN numeric label state — guard DOM style writes on the NUMBERS (not the
+  // built strings) so a settled bench stops mutating the DOM without building ~18
+  // throwaway strings per frame (T4 review R1).
+  private readonly labelState: Array<{ cx: number; top: number; opacity: number }> = []
   private readonly labelContainer: HTMLElement | null
 
   constructor(labelContainer: HTMLElement | null = null) {
@@ -294,31 +297,34 @@ export class Bench {
       })
       this.labelContainer.appendChild(el)
       this.labels.push(el)
-      this.labelState.push({ left: '', top: '', opacity: '' })
+      this.labelState.push({ cx: NaN, top: NaN, opacity: NaN })
     }
   }
 
-  /** Project each station to screen and place its nameplate (browser only). */
+  /** Project each station to screen and place its nameplate just BELOW its own
+   * miniature (browser only). The drop is a small fraction of a station gap so the
+   * label reads as that form's, never the next one down; edge stations are clamped so
+   * FORM 06 stays fully on-screen (T4 review R1). */
   updateLabels(camera: PerspectiveCamera, w: number, h: number): void {
     if (!this.labels.length) return
     this.root.updateWorldMatrix(true, false)
     for (let f = 0; f < FORMS.length; f++) {
       const st = this.stations[f]!
-      _proj.set(st.x, st.y - BENCH.miniScale * 0.9, 0).applyMatrix4(this.root.matrixWorld).project(camera)
+      _proj.set(st.x, st.y - BENCH.labelOffsetU, 0).applyMatrix4(this.root.matrixWorld).project(camera)
       const el = this.labels[f]!
       const s = this.labelState[f]!
       // Clamp the (centre-anchored) label so edge stations keep it fully on-screen.
       // ~8.6px/char at 11px IBM Plex Mono + 0.14em letter-spacing → half ≈ 4.3/char.
       const halfW = (el.textContent?.length ?? 0) * 4.3
       const cx = Math.max(halfW + 4, Math.min(w - halfW - 4, ((_proj.x + 1) / 2) * w))
-      const left = `${cx}px`
-      const top = `${((-_proj.y + 1) / 2) * h}px`
-      const opacity = String(this.opacity * (f + 1 === this.currentForm ? 1 : 0.7))
-      // Write only on change so a settled bench stops mutating the DOM (keeps the
-      // page "stable" for screenshot capture; also cheaper).
-      if (left !== s.left) { el.style.left = left; s.left = left }
-      if (top !== s.top) { el.style.top = top; s.top = top }
-      if (opacity !== s.opacity) { el.style.opacity = opacity; s.opacity = opacity }
+      // Vertical clamp keeps the bottom nameplate (FORM 06) off the frame edge — leave
+      // room below the 11px line so it is fully readable, not half-cut.
+      const top = Math.max(14, Math.min(h - 18, ((-_proj.y + 1) / 2) * h))
+      const opacity = this.opacity * (f + 1 === this.currentForm ? 1 : 0.7)
+      // Guard writes on the NUMBERS (no per-frame string building).
+      if (cx !== s.cx) { el.style.left = `${cx}px`; s.cx = cx }
+      if (top !== s.top) { el.style.top = `${top}px`; s.top = top }
+      if (opacity !== s.opacity) { el.style.opacity = String(opacity); s.opacity = opacity }
     }
   }
 
@@ -356,6 +362,10 @@ export class Bench {
     this.open = open
     this.opacityTarget = open ? 1 : 0
     if (open) this.root.visible = true
+    // A close with nothing to fade (already at opacity 0 — e.g. setOpen(true) then
+    // setOpen(false) with no update between) must drop visible now, or the empty bench
+    // keeps drawing its ~8 meshes at opacity 0 (T4 review R1).
+    else if (this.opacity === 0) this.root.visible = false
   }
 
   /** Instantly hide the bench with no fade — used by a clean seatForm reset (a fade
@@ -369,7 +379,7 @@ export class Bench {
     this.root.visible = false
     for (let i = 0; i < this.labels.length; i++) {
       this.labels[i]!.style.opacity = '0'
-      this.labelState[i]!.opacity = '0'
+      this.labelState[i]!.opacity = 0
     }
   }
 

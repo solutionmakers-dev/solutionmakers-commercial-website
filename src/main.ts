@@ -103,19 +103,21 @@ function boot(canvas: HTMLCanvasElement): void {
   resize()
   window.addEventListener('resize', resize)
 
+  // attach() applies the boot hash (spec §9, §10): the home arrival when there is no
+  // hash, a compressed arrival on a deep-linked form, or the overview — reduced motion
+  // seats without choreography. main.ts no longer decides the arrival itself.
   orchestrator.attach(canvas)
-
-  // Arrival: play the assembly unless reduced-motion (seated already) or a deep link
-  // landed us on a specific form / the overview (handled inside attach → applyHash).
-  const hasDeepLink = typeof location !== 'undefined' && /#\/?\S/.test(location.hash)
-  if (!reducedMotion && !hasDeepLink) orchestrator.arrive()
 
   // ---------------------------------------------------------------- //
   // Frame loop                                                        //
   // ---------------------------------------------------------------- //
   let last = performance.now()
   function frame(now: number): void {
-    const dt = Math.min(64, now - last)
+    // Clamp dt to >= 0: under emulated/SwiftShader GL the FIRST rAF timestamp runs
+    // ~1.7s BEHIND performance.now(), so `now - last` is a large NEGATIVE value that
+    // integrates fixed-duration ramps (ring opacity, etc.) past their targets and blew
+    // the ring to a flat white band (T4 review R1 blocking 1).
+    const dt = Math.max(0, Math.min(64, now - last))
     last = now
     quality.sample(dt)
     orchestrator.update(dt, now)
@@ -186,6 +188,7 @@ function boot(canvas: HTMLCanvasElement): void {
       orchestrator.setFrozen(false)
       orchestrator.seatForm(5)
       orchestrator.focusSatellite(i)
+      orchestrator.settleFocus() // snap the swing to full focus for the frozen frame
       orchestrator.setFrozen(true)
       post.render()
     }

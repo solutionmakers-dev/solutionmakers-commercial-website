@@ -448,6 +448,25 @@ export class Choreographer {
     this.flush()
   }
 
+  /**
+   * Quick-finish an in-flight morph to its destination over `durationMs` — a flat
+   * (no stagger, no detent) ease from the CURRENT interpolated pose to the seated
+   * destination. Used by a pinch-to-overview so a half-configured object is completed
+   * before the bench opens (spec §5 "never explode a half-configured object"). Stays
+   * in 'morphing' so onProgress/onLock still fire at completion.
+   */
+  fastForward(durationMs: number): void {
+    if (this.state !== 'morphing') return
+    Choreographer.copy(this.curP, this.curQ, this.curS, this.srcP, this.srcQ, this.srcS)
+    // dst unchanged — we are finishing toward the same destination.
+    this.startDelays.fill(0)
+    this.relAngle.fill(0)
+    this.env = { staggerWindowMs: 0, tweenMs: Math.max(1, durationMs), settleMs: 0, lockMs: Math.max(1, durationMs) }
+    this.clock = 0
+    this.progress = 0
+    this.wrapBulge = false
+  }
+
   /** Commit a scrub into a full morph — continues from the scrub clock (seamless). */
   commit(): void {
     if (this.state !== 'scrubbing') return

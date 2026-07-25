@@ -250,6 +250,21 @@ describe('OrbitalRing — opacity states (spec §6)', () => {
     ring.dispose()
   })
 
+  it('a large NEGATIVE dt never drives opacity out of [0,1] (emulated-GL first-frame guard, review R1)', () => {
+    // Under SwiftShader the FIRST rAF timestamp runs ~1.7s BEHIND performance.now(),
+    // handing the frame loop a large negative dt. The span-signed ramp integrated it
+    // to −3.2 and material opacity < 0 blew the ring to a flat white band.
+    const ring = new OrbitalRing(6)
+    ring.setOpacityState('gesture') // target 1.0, span +0.35
+    ring.update(-1708)
+    expect(ring.opacityValue).toBeGreaterThanOrEqual(0)
+    expect(ring.opacityValue).toBeLessThanOrEqual(1)
+    // Normal frames still converge to the target.
+    run(ring, 600)
+    expect(ring.opacityValue).toBeCloseTo(FEEL.ringOpacityGesture, 4)
+    ring.dispose()
+  })
+
   it('the ramp is gradual, not instantaneous', () => {
     const ring = new OrbitalRing(6)
     ring.setOpacityState('gesture')

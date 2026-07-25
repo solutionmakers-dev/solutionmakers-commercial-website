@@ -362,10 +362,18 @@ export const NAV = {
   // — ORRERY nested grammar (spec §2) —
   satelliteFocusScale: 1.6, //    a focused satellite scales 1.6× and swings front-centre
   satelliteCoreDim: 0.6, //       the reactor core dims to 60% (dims BY 40%) while a satellite is focused
-  satelliteFocusMs: 320, //       satellite swing/scale animation
+  satelliteFocusMs: 320, //       satellite swing/scale animation (focus in / unfocus out)
+
+  // — Tap press-ack (spec §5) — a momentary scale dip when the object is tapped —
+  pressAckScale: 0.98, //         object dips to this scale on tap-down, springs back to 1
+  pressAckMs: 120, //             press-ack scale dip → return duration
+
+  // — Long two-finger press → overview (spec §7) — a held pinch with no scale change —
+  longPressMs: 500, //            two fingers held still for this long open the bench
+  longPressScaleSlop: 0.1, //     a pinch scale leaving 1±this disarms the long-press (it's a real pinch, not a hold)
 
   // — Resize / orientation (spec §5) — cancel the gesture, refund, reframe over —
-  reframeMs: 300,
+  reframeMs: 300, //              the object framing re-settles over this after a resize
 
   // — Wheel accumulator (spec §5) — threshold + lockout live in FEEL; the decay does not —
   wheelDecayMs: 200, //           accumulator decays/refunds after this idle gap (spec §5)
@@ -395,8 +403,10 @@ export const BENCH = {
   gridDivisions: 9, //            measuring-grid line count across the backdrop
   backdropDimFactor: 0.5, //      background dims one stop when the bench opens (spec §7)
   fadeMs: 320, //                 bench fade-in / fade-out
+  labelOffsetU: 0.075, //         nameplate drop below its OWN station centre — kept under half the min station gap so the label reads as that form's, never the next's (T4 review R1)
   studLengthU: 0.05, //           the unrolled ring's per-station tick studs
   parallaxTiltDeg: 3.5, //        the bench gets 3–4° tilt parallax (spec §7)
+  dragParallaxPerPx: 0.0016, //   overview horizontal drag → gentle bench parallax, tilt-units per px (spec §5)
   colliderRadiusU: 0.22, //       per-station ghost hit-sphere radius (≥44pt at bench framing)
   raycastLayer: 3, //             dedicated raycast layer for the ghost station colliders
 } as const

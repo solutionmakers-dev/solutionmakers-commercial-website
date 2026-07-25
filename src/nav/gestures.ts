@@ -108,6 +108,10 @@ export class GestureController {
   private pinchStartDist = 0
   private pinching = false
   private readonly ptPos = new Map<number, { x: number; y: number }>()
+  // — Long two-finger press → overview (spec §7): a held pinch with no scale change —
+  private pinchStartT = 0
+  private pinchMoved = false
+  private longPressFired = false
 
   // — Velocity history (preallocated ring buffer, zero per-move allocation) —
   private readonly histT = new Float64Array(HISTORY)
@@ -146,6 +150,10 @@ export class GestureController {
       this.cancelPrimaryToPinch()
       this.secondId = s.id
       this.beginPinch()
+      // Arm the long-press timer (two fingers held still → overview, spec §7).
+      this.pinchStartT = s.t
+      this.pinchMoved = false
+      this.longPressFired = false
       return
     }
 
@@ -286,12 +294,34 @@ export class GestureController {
     this.h.onOverviewToggle?.()
   }
 
-  /** Frame tick — decays a stalled wheel accumulator after the idle gap (spec §5). */
+  /** Frame tick — decays a stalled wheel accumulator after the idle gap (spec §5),
+   * and fires the long two-finger press → overview once (spec §7). */
   tick(t: number): void {
     if (this.wheelAccum !== 0 && t - this.wheelLastT > NAV.wheelDecayMs) {
       this.wheelAccum = 0
       this.h.onWheelRefund?.()
     }
+    // Two fingers held still (no pinch) past the long-press window → overview.
+    if (this.pinching && !this.longPressFired && !this.pinchMoved && t - this.pinchStartT >= NAV.longPressMs) {
+      this.longPressFired = true
+      this.h.onOverviewToggle?.()
+    }
+  }
+
+  /** Cancel any active gesture session with NO callbacks — used on resize/orientation
+   * (spec §5: the reframe cancels the active gesture, and the refund is issued by the
+   * orchestrator). Without this the pointer session stays locked and the next move
+   * restarts a scrub the reframe already refunded (T4 review R1). */
+  cancel(): void {
+    if (this.primary) this.release(this.primary.id)
+    if (this.secondId !== null) this.release(this.secondId)
+    this.primary = null
+    this.secondId = null
+    this.pinching = false
+    this.ptPos.clear()
+    this.pinchStartT = 0
+    this.pinchMoved = false
+    this.longPressFired = false
   }
 
   // ------------------------------------------------------------------ //
@@ -311,18 +341,25 @@ export class GestureController {
     const a = this.primary && this.ptPos.get(this.primary.id)
     const b = this.secondId !== null && this.ptPos.get(this.secondId)
     if (!a || !b) return
-    this.h.onPinch?.(Math.hypot(a.x - b.x, a.y - b.y) / this.pinchStartDist)
+    const scale = Math.hypot(a.x - b.x, a.y - b.y) / this.pinchStartDist
+    // Any real pinch (scale leaves the slop band) disarms the long-press.
+    if (Math.abs(scale - 1) > NAV.longPressScaleSlop) this.pinchMoved = true
+    this.h.onPinch?.(scale)
   }
 
   private endPinch(): void {
     const a = this.primary && this.ptPos.get(this.primary.id)
     const b = this.secondId !== null && this.ptPos.get(this.secondId)
     const scale = a && b ? Math.hypot(a.x - b.x, a.y - b.y) / this.pinchStartDist : 1
-    this.h.onPinchEnd?.(scale)
+    // A long-press already toggled the overview — don't also fire the pinch-end.
+    if (!this.longPressFired) this.h.onPinchEnd?.(scale)
     if (this.primary) this.release(this.primary.id)
     this.pinching = false
     this.primary = null
     this.secondId = null
+    this.pinchStartT = 0
+    this.pinchMoved = false
+    this.longPressFired = false
   }
 
   /** The single-pointer gesture is pre-empted by a second finger — refund it. */

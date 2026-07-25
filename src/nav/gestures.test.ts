@@ -197,6 +197,47 @@ describe('GestureController — pinch (spec §5)', () => {
   })
 })
 
+describe('GestureController — long two-finger press → overview (spec §7)', () => {
+  it('two fingers held still past longPressMs fire onOverviewToggle once, and NOT pinchEnd', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerDown({ id: 2, x: 200, y: 400, t: 0 }) // pinch tracking + long-press armed
+    g.tick(200)
+    expect(h.onOverviewToggle).not.toHaveBeenCalled()
+    g.tick(NAV.longPressMs + 10) // held past the window, no scale change
+    expect(h.onOverviewToggle).toHaveBeenCalledTimes(1)
+    g.tick(NAV.longPressMs + 400) // fires only ONCE
+    expect(h.onOverviewToggle).toHaveBeenCalledTimes(1)
+    g.pointerUp({ id: 2, x: 200, y: 400, t: NAV.longPressMs + 500 })
+    expect(h.onPinchEnd).not.toHaveBeenCalled() // long-press already handled it
+  })
+
+  it('a real pinch (scale leaves the slop band) DISARMS the long-press', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerDown({ id: 2, x: 200, y: 400, t: 0 }) // start spread 100
+    g.pointerMove({ id: 2, x: 320, y: 400, t: 40 }) // spread 220 → scale 2.2, a real pinch
+    g.tick(NAV.longPressMs + 10)
+    expect(h.onOverviewToggle).not.toHaveBeenCalled()
+    g.pointerUp({ id: 2, x: 320, y: 400, t: NAV.longPressMs + 20 })
+    expect(h.onPinchEnd).toHaveBeenCalledTimes(1) // ends as a normal pinch
+  })
+})
+
+describe('GestureController — cancel() (resize/orientation, spec §5)', () => {
+  it('clears the active session so a later move does not resume the drag', () => {
+    const { g, h } = make()
+    g.pointerDown({ id: 1, x: 100, y: 400, t: 0 })
+    g.pointerMove({ id: 1, x: 100, y: 420, t: 20 }) // axis-lock vertical → onDrag
+    expect(g.lockedAxis).toBe('vertical')
+    const before = h.onDrag.mock.calls.length
+    g.cancel()
+    expect(g.lockedAxis).toBeNull()
+    g.pointerMove({ id: 1, x: 100, y: 470, t: 40 }) // no active session → ignored
+    expect(h.onDrag.mock.calls.length).toBe(before)
+  })
+})
+
 describe('GestureController — pointercancel (spec §5)', () => {
   it('cancels a locked drag as a zero-velocity release (refund, no inertia)', () => {
     const { g, h } = make()
