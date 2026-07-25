@@ -12,7 +12,7 @@
  */
 import './style.css'
 import { Color, PerspectiveCamera, Scene } from 'three'
-import { ACCENTS, FEEL, MATERIALS, RENDER, STUDIO } from './feel/constants'
+import { ACCENTS, FEEL, IDLE, MATERIALS, RENDER, STUDIO } from './feel/constants'
 import { FORMS } from './content/content'
 import { buildArtifact } from './artifact/parts'
 import { FORM_LAYOUTS, layoutForForm, type FormLayout } from './artifact/forms'
@@ -120,14 +120,22 @@ function boot(canvas: HTMLCanvasElement): void {
         ring.root.rotation.z = x * 1.3 * (Math.PI / 180) // ring parallax 1.3× (spec §6)
       },
       onInvitation: () => {
-        // Teaching beat (spec §8 layer 5): a brief pre-tension tease toward Form 01
-        // then a refund. (The 15% preview is clamped to the 10% pre-tension coupling
-        // in this build — a fuller preview morph is a T4 gesture-layer follow-up.)
-        const next = layoutForForm(FORMS[currentForm % 6]!.id)
-        choreo.scrub(FEEL.preTensionMaxProgress, next.transforms, { targetIndex: (currentForm % 6) + 1, direction: 1 })
-        ring.scrub(FEEL.preTensionMaxProgress, 1)
-        choreo.refund()
-        ring.refund()
+        // Teaching nudge (spec §8 layer 5): a 15% partial morph toward the next
+        // form + a 10° ring rotation, settling back over 800ms. Consumes the
+        // invitation constants directly — a fuller preview than the 10% pre-tension
+        // coupling cap the scrub normally enforces (the peak override is reserved
+        // for this idle flourish).
+        const nextIdx = (currentForm % 6) + 1
+        const next = layoutForForm(FORMS[nextIdx - 1]!.id)
+        choreo.scrub(
+          IDLE.invitationPeakProgress,
+          next.transforms,
+          { targetIndex: nextIdx, direction: 1 },
+          IDLE.invitationPeakProgress,
+        )
+        ring.nudge(IDLE.invitationRingDeg, 1)
+        choreo.refund(IDLE.invitationSettleMs)
+        ring.refund(IDLE.invitationSettleMs)
       },
       isMorphing: () => choreo.isMorphing,
     },
@@ -232,14 +240,23 @@ function boot(canvas: HTMLCanvasElement): void {
       frozen = false
       navTo(i, mode ?? 'standard')
     }
-    // Deterministic mid-morph pose at atMs (frozen), for screenshot gates.
+    // Deterministic mid-morph pose at atMs (frozen), for screenshot gates. Steps in
+    // ~16ms frames so time-integrated effects (the ring's traversed-arc glow decay)
+    // read correctly at atMs — a single big-dt update would fire AND fully decay the
+    // 400ms glow inside one call. The per-frame choreo/bezel poses are functions of
+    // the accumulated clock, so the mid-morph pose is identical either way.
     w.__smSeek = (from: number, to: number, atMs: number, mode?: 'standard' | 'fast' | 'wrap') => {
       frozen = false
       seatForm(from)
       navTo(to, mode ?? 'standard')
       frozen = true
-      choreo.update(atMs)
-      ring.update(atMs)
+      let t = 0
+      while (t < atMs) {
+        const dt = Math.min(16, atMs - t)
+        choreo.update(dt)
+        ring.update(dt)
+        t += dt
+      }
       post.render()
     }
     // Deterministic arrival assembly at atMs (frozen), for the arrival gate.

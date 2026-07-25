@@ -67,6 +67,12 @@ export interface IdleConfig {
 const INVITE_KEY = 'sm_invite_count'
 const TAU = Math.PI * 2
 
+// Module-scope scratch — zero per-frame allocation (spec §11, binding). driveAction
+// runs each frame while a micro-action is live; these are read+copied synchronously
+// by the choreographer, so a shared buffer is safe.
+const _defaultAxis: readonly [number, number, number] = [0, 1, 0]
+const _shiftDelta: [number, number, number] = [0, 0, 0]
+
 export class Idle {
   private readonly deps: IdleDeps
   private readonly reducedMotion: boolean
@@ -253,15 +259,20 @@ export class Idle {
   // ------------------------------------------------------------------ //
 
   private driveAction(a: IdleAction, env: number): void {
-    const axis = a.axis ?? [0, 1, 0]
+    const axis = a.axis ?? _defaultAxis
     switch (a.kind) {
       case 'rotate':
       case 'precess':
         this.deps.applyPartOffset(a.partId, null, axis, a.amount * env, 1)
         break
-      case 'shift':
-        this.deps.applyPartOffset(a.partId, [axis[0] * a.amount * env, axis[1] * a.amount * env, axis[2] * a.amount * env], null, 0, 1)
+      case 'shift': {
+        const d = a.amount * env
+        _shiftDelta[0] = axis[0] * d
+        _shiftDelta[1] = axis[1] * d
+        _shiftDelta[2] = axis[2] * d
+        this.deps.applyPartOffset(a.partId, _shiftDelta, null, 0, 1)
         break
+      }
       case 'breathe':
         this.deps.applyPartOffset(a.partId, null, null, 0, 1 + a.amount * env)
         break

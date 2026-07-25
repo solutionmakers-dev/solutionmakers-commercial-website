@@ -282,6 +282,20 @@ describe('Choreographer — scrub cap + commit + refund (spec §4/§5)', () => {
     }
   })
 
+  it('a scrub started mid-morph re-aims from the CURRENT pose, not rest (no teleport)', () => {
+    const c = makeChoreo()
+    c.seat(nudgedForm(0))
+    c.morphTo(nudgedForm(2), { targetIndex: 3 })
+    c.update(300) // mid-flight — parts sit between rest and form C
+    const mid = snapshotP(c)
+    // scrub(0) mid-morph poses at the CURRENT source. If it rebased the source to
+    // the REST pose (the pre-fix bug) the parts would teleport back; from current,
+    // scrub(0) leaves every part exactly where the morph had it.
+    c.scrub(0, nudgedForm(1), { targetIndex: 2, direction: 1 })
+    expect(c.state).toBe('scrubbing')
+    expect(maxAbsDiff(mid, snapshotP(c))).toBeLessThan(1e-6)
+  })
+
   it('commit continues the scrub into a full morph (state morphing, onCommit fired once)', () => {
     const onCommit = vi.fn()
     const c = makeChoreo({ onCommit })

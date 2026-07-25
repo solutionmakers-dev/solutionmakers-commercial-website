@@ -304,9 +304,9 @@ export const RING = {
   tickHintAmount: 0.12, //        subtle per-tick length variation (division-hinted studs; never text — spec §6)
   scrubMaxDeg: 12, //             ≤12° proportional rotation during a pre-tension scrub (spec §6)
   glowMs: 400, //                 traversed-arc glow after a morph ("you came from there", spec §6)
-  glowPeakBoost: 0.5, //          emissive intensity added to the floor at the traversed-glow peak
-  glowColorMix: 0.8, //           how far the torus emissive lerps toward the accent at the glow peak
-  opacityRampMs: 150, //          idle/gesture/sheet opacity ramp (spec §6)
+  glowPeakBoost: 0.9, //          accent emissive intensity of the traversed ARC segment at the glow peak (decays to 0 over glowMs; stays < family-C 2.2 so the ring never blooms)
+  glowTubeScale: 1.8, //          traversed-arc tube fatness vs the torus tube, so the glowing segment reads as a band over the ring
+  opacityRampMs: 150, //          idle/gesture/sheet opacity ramp — each transition takes this long regardless of span (spec §6)
   subTickCount: 4, //             ORRERY mint sub-ticks inside tick 05 (spec §2, §6)
   subTickSpreadDeg: 4, //         angular gap between adjacent ORRERY sub-ticks (±6° fan inside tick 05)
   subTickFormIndex: 5, //         sub-ticks appear only while ORRERY (form 05) is active

@@ -154,7 +154,6 @@ const _qCur = new Quaternion()
 const _qOver = new Quaternion()
 const _qRel = new Quaternion()
 const _axis = new Vector3()
-const _pos = new Vector3()
 
 const DEG = Math.PI / 180
 
@@ -405,15 +404,32 @@ export class Choreographer {
   // ------------------------------------------------------------------ //
 
   /**
-   * Pre-tension scrub toward `target`, capped at preTensionMaxProgress (10%).
-   * Poses the object exactly where a committed standard morph would be at global
-   * progress `progress01` — so commit() continues seamlessly. Source = rest pose.
+   * Pre-tension scrub toward `target`, capped at `maxProgress` (default
+   * preTensionMaxProgress, 10%). Poses the object exactly where a committed
+   * standard morph would be at global progress `progress01` — so commit()
+   * continues seamlessly.
+   *
+   * Source: the seated REST pose when starting from idle; but if a morph/refund
+   * is already in flight, the CURRENT live pose (spec §4 re-target rule — a
+   * mid-morph finger-down re-aims from where the parts are, never a teleport back
+   * to rest). `maxProgress` above the pre-tension cap is reserved for the idle
+   * invitation nudge (spec §8 layer 5, a 15% partial morph).
    */
-  scrub(progress01: number, target: readonly PartTransform[], opts: MorphOptions): void {
+  scrub(
+    progress01: number,
+    target: readonly PartTransform[],
+    opts: MorphOptions,
+    maxProgress: number = FEEL.preTensionMaxProgress,
+  ): void {
     const direction: Direction = opts.direction ?? 1
     if (this.state !== 'scrubbing') {
-      // (Re)establish the scrub setup: source = seated rest pose, standard envelope.
-      Choreographer.copy(this.restP, this.restQ, this.restS, this.srcP, this.srcQ, this.srcS)
+      // Source: current live pose if a morph/refund is in flight (re-target-safe,
+      // no snap-back to rest); otherwise the seated rest pose.
+      if (this.state === 'morphing' || this.state === 'refunding') {
+        Choreographer.copy(this.curP, this.curQ, this.curS, this.srcP, this.srcQ, this.srcS)
+      } else {
+        Choreographer.copy(this.restP, this.restQ, this.restS, this.srcP, this.srcQ, this.srcS)
+      }
       for (let id = 0; id < PART_COUNT; id++) {
         Choreographer.writeTRS(this.dstP, this.dstQ, this.dstS, id, target[id]!)
       }
@@ -425,7 +441,7 @@ export class Choreographer {
       this.computeDetentAxes()
       this.state = 'scrubbing'
     }
-    const capped = Math.max(0, Math.min(FEEL.preTensionMaxProgress, progress01))
+    const capped = Math.max(0, Math.min(maxProgress, progress01))
     this.progress = capped
     this.clock = capped * this.env.lockMs
     this.recompute()
@@ -439,8 +455,10 @@ export class Choreographer {
     this.hooks.onCommit?.(this.targetIndex, this.direction)
   }
 
-  /** Sub-threshold release: ease the live pose back to the exact source over 150ms. */
-  refund(): void {
+  /** Sub-threshold release: ease the live pose back to the exact source over
+   * `durationMs` (default refundDurationMs 150ms; the idle invitation passes the
+   * 800ms settle-back of spec §8 layer 5). Flat — no stagger, no detent. */
+  refund(durationMs: number = FEEL.refundDurationMs): void {
     if (this.state !== 'scrubbing' && this.state !== 'morphing') return
     // Refund is a flat (no stagger, no detent) ease from the current live pose back
     // to the seated rest pose. Source ← current live; destination ← rest.
@@ -448,7 +466,7 @@ export class Choreographer {
     Choreographer.copy(this.restP, this.restQ, this.restS, this.dstP, this.dstQ, this.dstS)
     this.startDelays.fill(0)
     this.relAngle.fill(0)
-    this.env = { staggerWindowMs: 0, tweenMs: FEEL.refundDurationMs, settleMs: 0, lockMs: FEEL.refundDurationMs }
+    this.env = { staggerWindowMs: 0, tweenMs: durationMs, settleMs: 0, lockMs: durationMs }
     this.clock = 0
     this.progress = 0
     this.wrapBulge = false
