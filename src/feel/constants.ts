@@ -336,6 +336,72 @@ export const IDLE = {
 } as const
 
 /* ------------------------------------------------------------------ *
+ * NAV — orchestration numbers (spec §4, §5, §6, §7) not in the §5 table.
+ * Gesture recognition thresholds themselves live in FEEL (§5 table); this
+ * section holds the composition-brain tuning: how gestures compose onto the
+ * choreographer/ring/camera. Kept out of FEEL so the §5-table pin stays exact;
+ * still the binding single source of truth (no magic numbers in nav modules).
+ * ------------------------------------------------------------------ */
+export const NAV = {
+  // — Tilt composition (spec §5, §6) —
+  tiltRingMultiplier: 1.3, //     ring parallax is 1.3× the object tilt (spec §6)
+  tiltOverviewScale: 0.5, //      tilt parallax halved inside the overview bench (spec §5)
+
+  // — Accent hue crossfade (spec §3, §4) — outgoing→incoming over the MIDDLE 40% —
+  hueCrossfadeStart: 0.3, //      morph progress at which the hue crossfade begins
+  hueCrossfadeWindow: 0.4, //     crossfade spans this much progress (the middle 40%)
+
+  // — Haptics (spec §4) — light at commit, medium at lock (navigator.vibrate) —
+  hapticCommitMs: 10, //          light tick when a morph commits
+  hapticLockMs: 20, //            medium tick when every part locks
+
+  // — Sheet camera framing (spec §5) — raise the object ~18vh when a sheet opens —
+  sheetRaiseVh: 0.18, //          fraction of viewport height the object rises under a sheet
+  sheetRaiseMs: 320, //           camera raise/lower animation (matches FEEL.sheetAnimMs)
+
+  // — ORRERY nested grammar (spec §2) —
+  satelliteFocusScale: 1.6, //    a focused satellite scales 1.6× and swings front-centre
+  satelliteCoreDim: 0.6, //       the reactor core dims to 60% (dims BY 40%) while a satellite is focused
+  satelliteFocusMs: 320, //       satellite swing/scale animation
+
+  // — Resize / orientation (spec §5) — cancel the gesture, refund, reframe over —
+  reframeMs: 300,
+
+  // — Wheel accumulator (spec §5) — threshold + lockout live in FEEL; the decay does not —
+  wheelDecayMs: 200, //           accumulator decays/refunds after this idle gap (spec §5)
+
+  // — Release fling velocity sampling (spec §5) — the last 80ms of pointer history —
+  velocityWindowMs: 80,
+
+  // — Object special-tap colliders (spec §2 ORRERY satellites / SIGNATURE ink-drop) —
+  objectHitLayer: 4, //           dedicated raycast layer for satellite / core / ink-drop hit-spheres
+  satelliteHitRadiusU: 0.1, //    satellite / core / ink-drop hit-sphere radius (≥44pt at hero framing)
+} as const
+
+/* ------------------------------------------------------------------ *
+ * BENCH — the exploded overview "The Bench" (spec §7). Ghost miniatures on a
+ * portrait S-curve, dark-chrome fresnel shells, engraved measuring grid, the
+ * ring unrolled into station studs. Feel/art tuning only (construction
+ * proportions stay inline, per the T2/T3 precedent). Binding single source.
+ * ------------------------------------------------------------------ */
+export const BENCH = {
+  miniScale: 0.3, //              each station form scaled to this fraction of the solid artifact (~26–30% viewport width)
+  pathScaleX: 0.85, //            stretch the logo S-path X into the bench plane (keeps edge stations on-screen)
+  pathScaleY: 1.2, //             stretch the logo S-path Y into the bench plane (portrait — the tall S, all six stations + labels on-screen)
+  fresnelPower: 2.4, //           dark-chrome shell fresnel exponent (rim vs body)
+  fresnelRimBoost: 1.5, //        accent-rim emissive strength on a ghost shell
+  ghostBodyHex: 0x1a1e24, //      dark-chrome ghost body colour (reads dim next to the solid form)
+  gridOpacity: 0.16, //           engraved measuring-grid opacity (fades in with the bench)
+  gridDivisions: 9, //            measuring-grid line count across the backdrop
+  backdropDimFactor: 0.5, //      background dims one stop when the bench opens (spec §7)
+  fadeMs: 320, //                 bench fade-in / fade-out
+  studLengthU: 0.05, //           the unrolled ring's per-station tick studs
+  parallaxTiltDeg: 3.5, //        the bench gets 3–4° tilt parallax (spec §7)
+  colliderRadiusU: 0.22, //       per-station ghost hit-sphere radius (≥44pt at bench framing)
+  raycastLayer: 3, //             dedicated raycast layer for the ghost station colliders
+} as const
+
+/* ------------------------------------------------------------------ *
  * QUALITY — fps-sampled tiers 0/1/2 with hysteresis (spec §11)
  * Tier 2 = full quality; degrade order as tiers drop: DPR → grain → floor
  * mirror hint → bloom. Hysteresis + cooldown prevent tier flapping.

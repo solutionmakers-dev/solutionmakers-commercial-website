@@ -350,6 +350,20 @@ export class StudioEnvironment {
   }
 
   /**
+   * Overview dim (spec §7 — "the background dims one stop"). Scales the product light
+   * rig by `factor` (1 = full studio, 0.5 = one stop down) so the studio recedes and
+   * the exploded bench reads as the foreground. The bench draws its own dim/grid
+   * overlay for the background image; this dims the lit surfaces. Idle layer-2
+   * breathing (which re-writes keyLight each frame) is paused while the bench is open,
+   * so this value holds.
+   */
+  setDim(factor: number): void {
+    this.keyLight.intensity = STUDIO.keyIntensity * factor
+    this.rimLight.intensity = STUDIO.rimIntensity * factor
+    this.fillLight.intensity = STUDIO.fillIntensity * factor
+  }
+
+  /**
    * Build + apply the neutral PMREM (RoomEnvironment). Renderer-dependent, so
    * only called from main.ts with a real GL context — never rotated afterwards.
    */
