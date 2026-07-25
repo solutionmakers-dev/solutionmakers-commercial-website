@@ -247,6 +247,95 @@ export const ACCENTS = {
 } as const
 
 /* ------------------------------------------------------------------ *
+ * CHOREO — morph choreography timing not in the §5 table (spec §4, §9).
+ * The FEEL table pins the panel's feel numbers (stagger 280, partTween 420,
+ * settle 90, morph 900/450, arrivalAssembly 1400, settleOvershoot 1.5°); this
+ * section holds the derived/structural choreography constants the choreographer
+ * needs that are NOT single scalars in that table — the per-tier stagger bases,
+ * the radial term, the fast/arrival stagger windows, the single easing curve's
+ * control points, and the scatter magnitudes. Kept out of FEEL so the §5-table
+ * pin test stays exact; still the binding single source of truth (no magic
+ * numbers in choreographer.ts).
+ * ------------------------------------------------------------------ */
+export const CHOREO = {
+  // Core-out stagger base per structural tier, forward direction (spec §4).
+  // delay = tierBase + normalizedRadialDistance × radialStaggerMs. Max forward
+  // delay = 180 + 100 = 280 = FEEL.staggerWindowMs (the standard window). Backward
+  // inverts the tier base (T0↔T2) and the radial term → outside-in.
+  tierBaseMs: { T0: 0, T1: 90, T2: 180 } as Record<'T0' | 'T1' | 'T2', number>,
+  radialStaggerMs: 100, //        normalizedRadialDistance × this, added to the tier base
+  fastStaggerWindowMs: 120, //    spec §4 fast/re-target stagger window (delays compressed into this)
+  arrivalStaggerWindowMs: 640, // spec §9 arrival: the standard tier stagger STRETCHED across the 1.4s assembly
+
+  // The single easing curve everywhere (spec §4): cubic-bezier(0.2,0.8,0.15,1) —
+  // hard attack, decisive deceleration, zero elastic. P0=(0,0), P3=(1,1) implied.
+  bezier: { p1x: 0.2, p1y: 0.8, p2x: 0.15, p2y: 1.0 },
+
+  // Deterministic scatter (spec §9 arrival / wrap): parts start just outside the
+  // frame edges and fly in. arrivalScatterMarginU = how far past the frame.
+  arrivalFrameHalfU: 0.85, //     half-frame bound the arrival scatter starts just outside (matches the in-frame extent the layouts respect)
+  arrivalScatterMarginU: 0.6, //  distance outside the frame the arrival parts start from
+  arrivalScatterSpreadU: 0.9, //  along-edge spread of the scattered start positions
+  // Wrap 6→1 scatter-and-regather (spec §2): a radial bulge added mid-morph so all
+  // parts fan out then re-gather; zero at progress 0 and 1 (seamless endpoints).
+  wrapScatterAmountU: 0.35, //    peak radial bulge at mid-wrap
+} as const
+
+/* ------------------------------------------------------------------ *
+ * RING — the orbital ring, the only persistent nav UI (spec §6).
+ * In-scene machined torus + 6 division-hinted tick studs + a fixed reticle;
+ * watch-bezel rotation seats the active tick at the reticle. Opacity states +
+ * detent live in FEEL (ringOpacity*, ringDetentDeg); this section holds the
+ * ring's geometry + behaviour constants. Binding single source of truth.
+ * ------------------------------------------------------------------ */
+export const RING = {
+  tickCount: 6, //                six forms → six tick studs at 60°
+  tickSpacingDeg: 60, //          360/6 — one form-step of bezel rotation
+  tiltDeg: 68, //                 torus tilt: passes BEHIND the object at top, IN FRONT at bottom (spec §6)
+  reticleAngleDeg: 270, //        bezel-plane angle of the fixed reticle (near-bottom, thumb side)
+  radiusU: 0.92, //               ring radius in object units (~76% viewport width projected)
+  tubeU: 0.011, //                tube radius (~0.6% object height) — thin machined torus
+  roughness: 0.25, //             brushed metal (spec §6)
+  emissiveFloor: 0.15, //         neutral emissive floor — daylight-legible without bloom (spec §6)
+  tickBaseLengthU: 0.055, //      radial length of an inactive tick stud
+  activeTickLengthScale: 1.4, //  active tick is 1.4× length + accent emissive (spec §6)
+  activeTickEmissiveIntensity: 0.9, // active tick's accent emissive intensity (below the bloom threshold — the ring never blooms)
+  tickWidthU: 0.02, //            tangential width of a tick stud
+  tickHintAmount: 0.12, //        subtle per-tick length variation (division-hinted studs; never text — spec §6)
+  scrubMaxDeg: 12, //             ≤12° proportional rotation during a pre-tension scrub (spec §6)
+  glowMs: 400, //                 traversed-arc glow after a morph ("you came from there", spec §6)
+  glowPeakBoost: 0.5, //          emissive intensity added to the floor at the traversed-glow peak
+  glowColorMix: 0.8, //           how far the torus emissive lerps toward the accent at the glow peak
+  opacityRampMs: 150, //          idle/gesture/sheet opacity ramp (spec §6)
+  subTickCount: 4, //             ORRERY mint sub-ticks inside tick 05 (spec §2, §6)
+  subTickSpreadDeg: 4, //         angular gap between adjacent ORRERY sub-ticks (±6° fan inside tick 05)
+  subTickFormIndex: 5, //         sub-ticks appear only while ORRERY (form 05) is active
+  colliderRadiusU: 0.11, //       invisible ≥44px tick hit-sphere radius on the raycast layer (spec §6)
+  raycastLayer: 2, //             dedicated raycast layer for the tick colliders (0 default, 1 bloom)
+} as const
+
+/* ------------------------------------------------------------------ *
+ * IDLE — the living machine's five layers (spec §8) — the tuning numbers
+ * not already single scalars in the FEEL §5 table (drift rate, breathe periods,
+ * micro-action interval, invitation delay all live in FEEL). Kept here so idle.ts
+ * carries no magic numbers while the §5-table pin test stays exact.
+ * ------------------------------------------------------------------ */
+export const IDLE = {
+  microActionMs: 600, //          each single-part maintenance action runs ~600ms (spec §8)
+  driftCorrectionS: 20, //        slow blend toward the nearest best-face over ~20s (spec §8 layer 1)
+  driftCorrectionMaxDegPerS: 2, // cap on the imperceptible best-face correction
+  breatheKeyAmplitude: 0.07, //   ±7% key-light intensity breathing (spec §8 layer 2)
+  breatheSeamAmplitude: 0.1, //   ±10% seam emissive pulse (spec §8 layer 2)
+  breatheSeamHz: 0.2, //          seam pulse frequency (spec §8 layer 2)
+  virtualTiltDeg: 2, //           virtual-tilt fallback amplitude (spec §5 — 2°, 13s)
+  virtualTiltPeriodS: 13, //      virtual-tilt fallback period
+  invitationPeakProgress: 0.15, // partial-morph peak of the first-visit invitation (spec §8 layer 5)
+  invitationRingDeg: 10, //       ring rotation during the invitation nudge
+  invitationSettleMs: 800, //     the invitation settles back over 800ms
+  invitationMaxCount: 2, //       max invitations ever, per visitor (localStorage)
+} as const
+
+/* ------------------------------------------------------------------ *
  * QUALITY — fps-sampled tiers 0/1/2 with hysteresis (spec §11)
  * Tier 2 = full quality; degrade order as tiers drop: DPR → grain → floor
  * mirror hint → bloom. Hysteresis + cooldown prevent tier flapping.

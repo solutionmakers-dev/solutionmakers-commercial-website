@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ACCENTS, FEEL, MATERIALS, QUALITY, RENDER, STUDIO } from './constants'
+import { ACCENTS, CHOREO, FEEL, IDLE, MATERIALS, QUALITY, RENDER, RING, STUDIO } from './constants'
 
 describe('FEEL constants (spec §5 table — binding values)', () => {
   // The exact design-panel values; drift here changes the machine's feel and
@@ -138,6 +138,72 @@ describe('STUDIO + ACCENTS constants (spec §2, §3)', () => {
     expect(ACCENTS.orrery).toBe(0x5be49b)
     expect(ACCENTS.signature).toBe(0xeaf2f7)
     expect(ACCENTS.sealCrimson).toBe(0xe8455a)
+  })
+})
+
+describe('CHOREO constants (spec §4/§9 — choreography numbers outside the §5 table)', () => {
+  it('derives the standard stagger window from the tier base + radial term', () => {
+    // The max forward raw delay must equal FEEL.staggerWindowMs so the standard
+    // envelope's stagger window is exactly the panel's 280ms.
+    expect(CHOREO.tierBaseMs.T2 + CHOREO.radialStaggerMs).toBe(FEEL.staggerWindowMs)
+  })
+
+  it('orders the tier bases core-out (T0 < T1 < T2) with an even 90ms step', () => {
+    expect(CHOREO.tierBaseMs.T0).toBe(0)
+    expect(CHOREO.tierBaseMs.T1).toBe(90)
+    expect(CHOREO.tierBaseMs.T2).toBe(180)
+    expect(CHOREO.tierBaseMs.T1 - CHOREO.tierBaseMs.T0).toBe(CHOREO.tierBaseMs.T2 - CHOREO.tierBaseMs.T1)
+  })
+
+  it('pins the single easing curve control points cubic-bezier(0.2,0.8,0.15,1)', () => {
+    expect(CHOREO.bezier).toEqual({ p1x: 0.2, p1y: 0.8, p2x: 0.15, p2y: 1.0 })
+  })
+
+  it('holds the fast + arrival stagger windows and the scatter magnitudes', () => {
+    expect(CHOREO.fastStaggerWindowMs).toBeLessThan(FEEL.staggerWindowMs)
+    expect(CHOREO.arrivalStaggerWindowMs).toBeGreaterThan(FEEL.staggerWindowMs) // stretched across 1.4s
+    expect(CHOREO.arrivalFrameHalfU).toBeGreaterThan(0)
+    expect(CHOREO.arrivalScatterMarginU).toBeGreaterThan(0)
+    expect(CHOREO.wrapScatterAmountU).toBeGreaterThan(0)
+  })
+})
+
+describe('RING constants (spec §6 — the orbital ring geometry + behaviour)', () => {
+  it('lays out six ticks 60° apart on a torus tilted so it passes behind then in front', () => {
+    expect(RING.tickCount).toBe(6)
+    expect(RING.tickSpacingDeg).toBe(360 / RING.tickCount)
+    expect(RING.tiltDeg).toBeGreaterThan(45)
+    expect(RING.tiltDeg).toBeLessThan(90)
+  })
+
+  it('keeps a daylight-legible emissive floor (0.15) and an active tick that does NOT bloom', () => {
+    expect(RING.emissiveFloor).toBe(0.15)
+    // Active tick emissive must stay below the family-C emissive intensity (which is
+    // the only thing allowed past the bloom threshold) — the ring never blooms.
+    expect(RING.activeTickEmissiveIntensity).toBeLessThan(MATERIALS.familyC.emissiveIntensity)
+    expect(RING.activeTickLengthScale).toBe(1.4)
+  })
+
+  it('caps the scrub rotation, ORRERY sub-ticks and the collider layer', () => {
+    expect(RING.scrubMaxDeg).toBeLessThanOrEqual(12)
+    expect(RING.subTickCount).toBe(4)
+    expect(RING.subTickFormIndex).toBe(5) // ORRERY
+    expect(RING.raycastLayer).toBeGreaterThanOrEqual(1)
+    expect(RING.raycastLayer).not.toBe(RENDER.bloomLayer) // dedicated, distinct from bloom
+  })
+})
+
+describe('IDLE constants (spec §8 — the living machine numbers outside the §5 table)', () => {
+  it('runs each micro-action ~600ms and breathes the light within ±7% / ±10%', () => {
+    expect(IDLE.microActionMs).toBe(600)
+    expect(IDLE.breatheKeyAmplitude).toBeCloseTo(0.07, 6)
+    expect(IDLE.breatheSeamAmplitude).toBeCloseTo(0.1, 6)
+  })
+
+  it('caps the invitation at two and only-form-05 flourishes', () => {
+    expect(IDLE.invitationMaxCount).toBe(2)
+    expect(IDLE.invitationPeakProgress).toBeGreaterThan(FEEL.preTensionMaxProgress) // a fuller preview than a scrub
+    expect(IDLE.driftCorrectionMaxDegPerS).toBeLessThanOrEqual(2) // imperceptible best-face pull
   })
 })
 
