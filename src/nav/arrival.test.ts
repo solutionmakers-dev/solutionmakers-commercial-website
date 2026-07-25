@@ -1,0 +1,135 @@
+import { describe, expect, it, vi } from 'vitest'
+import { PerspectiveCamera, Scene } from 'three'
+import { Orchestrator, type OrchestratorOptions } from './orchestrator'
+import { buildArtifact } from '../artifact/parts'
+import { OrbitalRing } from '../artifact/ring'
+import { StudioEnvironment } from '../studio/environment'
+import { Bench } from '../overview/bench'
+import { ARRIVAL, FEEL, STORAGE } from '../feel/constants'
+
+/** Build a WebGL-free orchestrator (no DOM) for arrival-wiring assertions. */
+function makeOrchestrator(opts: OrchestratorOptions = {}): Orchestrator {
+  const scene = new Scene()
+  const artifact = buildArtifact()
+  const ring = new OrbitalRing(6)
+  const camera = new PerspectiveCamera(35, 393 / 852, 0.1, 100)
+  camera.position.set(0, 0, 2.8)
+  const env = new StudioEnvironment()
+  const bench = new Bench(null)
+  scene.add(artifact.root, ring.root, bench.root, env.root, env.lights)
+  return new Orchestrator({ scene, artifact, ring, camera, env, bench }, opts)
+}
+
+/** A tiny in-memory localStorage stand-in. */
+function fakeStorage(seed: Record<string, string> = {}): {
+  getItem(k: string): string | null
+  setItem(k: string, v: string): void
+  map: Record<string, string>
+} {
+  const map: Record<string, string> = { ...seed }
+  return { map, getItem: (k) => (k in map ? map[k]! : null), setItem: (k, v) => void (map[k] = v) }
+}
+
+function toLock(o: Orchestrator): void {
+  for (let i = 0; i < 200 && o.choreo.isMorphing; i++) o.update(16, i * 16)
+}
+
+describe('Arrival — first visit vs return-visit compression (spec §9)', () => {
+  it('a first visit plays the full 1.4s assembly, marks visited, and offers to teach', () => {
+    const storage = fakeStorage()
+    const onTeach = vi.fn()
+    const o = makeOrchestrator({ storage, hooks: { onTeach } })
+    o.arrive()
+    expect(o.choreo.isMorphing).toBe(true)
+    expect(o.choreo.lockMs).toBe(FEEL.arrivalAssemblyMs) // 1400
+    expect(storage.map[STORAGE.visited]).toBe('1') // next visit will compress
+    expect(onTeach).toHaveBeenCalledTimes(1)
+  })
+
+  it('a return visit plays the compressed 0.9s assembly and does NOT teach', () => {
+    const storage = fakeStorage({ [STORAGE.visited]: '1' })
+    const onTeach = vi.fn()
+    const o = makeOrchestrator({ storage, hooks: { onTeach } })
+    o.arrive()
+    expect(o.choreo.isMorphing).toBe(true)
+    expect(o.choreo.lockMs).toBe(ARRIVAL.returnAssemblyMs) // 900
+    expect(onTeach).not.toHaveBeenCalled()
+  })
+})
+
+describe('Arrival — prefers-reduced-motion path (spec §9)', () => {
+  it('the no-hash boot seats the home form with NO choreography', () => {
+    const onMorphCommit = vi.fn()
+    const o = makeOrchestrator({ reducedMotion: true, hooks: { onMorphCommit } })
+    o.applyHash('', true) // boot-time application
+    expect(o.choreo.isMorphing).toBe(false)
+    expect(o.choreo.state).toBe('idle')
+    expect(o.choreo.progress).toBe(1)
+    expect(o.current).toBe(6)
+    expect(onMorphCommit).not.toHaveBeenCalled()
+  })
+
+  it('a deep-linked reduced-motion boot seats the target form immediately (no morph)', () => {
+    const o = makeOrchestrator({ reducedMotion: true })
+    o.applyHash('#/ai', true)
+    expect(o.choreo.isMorphing).toBe(false)
+    expect(o.current).toBe(3)
+    expect(o.state.formIndex).toBe(3)
+  })
+
+  it('reduced motion never teaches even on a first visit', () => {
+    const storage = fakeStorage()
+    const onTeach = vi.fn()
+    const o = makeOrchestrator({ reducedMotion: true, storage, hooks: { onTeach } })
+    o.arrive()
+    expect(onTeach).not.toHaveBeenCalled()
+  })
+})
+
+describe('SIGNATURE home framing — hasNavigatedAway (spec §2)', () => {
+  it('starts false at boot and flips true after the first navigation', () => {
+    const o = makeOrchestrator({ startForm: 6 })
+    expect(o.hasNavigatedAway).toBe(false)
+    o.stepForm(1) // swipe to FORM 01
+    expect(o.hasNavigatedAway).toBe(true)
+  })
+
+  it('an overview ghost-select also counts as navigating away', () => {
+    const o = makeOrchestrator({ startForm: 6 })
+    o.enterOverview()
+    o.selectGhost(2)
+    expect(o.hasNavigatedAway).toBe(true)
+  })
+})
+
+describe('Title + haptic hooks fire on a real morph (spec §4)', () => {
+  it('onMorphCommit / onMorphProgress / onFormChange fire with the destination form', () => {
+    const onMorphCommit = vi.fn()
+    const onMorphProgress = vi.fn()
+    const onFormChange = vi.fn()
+    const o = makeOrchestrator({ startForm: 1, hooks: { onMorphCommit, onMorphProgress, onFormChange } })
+    o.navTo(3)
+    expect(onMorphCommit).toHaveBeenCalledWith(1, 3, expect.any(Number)) // left form 1, heading to 3
+    toLock(o)
+    expect(onMorphProgress.mock.calls.length).toBeGreaterThan(3)
+    expect(onMorphProgress.mock.calls.at(-1)![0]).toBeCloseTo(1, 5)
+    expect(onMorphProgress.mock.calls.at(-1)![1]).toBe(3)
+    expect(onFormChange).toHaveBeenLastCalledWith(3)
+  })
+
+  it('a post-boot re-seat settles the title/mirror immediately via onFormChange', () => {
+    const onFormChange = vi.fn()
+    const o = makeOrchestrator({ startForm: 6, hooks: { onFormChange } })
+    o.seatForm(2)
+    expect(onFormChange).toHaveBeenLastCalledWith(2)
+  })
+
+  it('drives the commit + lock haptics (navigator.vibrate 10 / 20 — spec §4)', () => {
+    const vibrate = vi.fn()
+    const o = makeOrchestrator({ startForm: 1, vibrate })
+    o.navTo(2)
+    expect(vibrate).toHaveBeenCalledWith(10) // commit
+    toLock(o)
+    expect(vibrate).toHaveBeenCalledWith(20) // lock
+  })
+})

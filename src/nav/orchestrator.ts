@@ -42,7 +42,7 @@ import {
   Vector2,
   Vector3,
 } from 'three'
-import { ACCENTS, BENCH, FEEL, IDLE, MATERIALS, NAV, RING, STUDIO } from '../feel/constants'
+import { ACCENTS, ARRIVAL, BENCH, FEEL, IDLE, MATERIALS, NAV, RING, STORAGE, STUDIO } from '../feel/constants'
 import { FORMS, FORM_IDS } from '../content/content'
 import { layoutForForm, type FormLayout } from '../artifact/forms'
 import { Choreographer, type Direction, type MorphMode } from '../artifact/choreographer'
@@ -93,7 +93,17 @@ export interface OrchestratorOptions {
   hooks?: {
     onOpenSheet?(form: number, satelliteId?: string): void
     onCloseSheet?(form: number): void
+    /** Fires when a form settles (lock) and on a post-boot re-seat (deep link / DEV) —
+     * the title/mirror settle on the destination (spec §4). */
     onFormChange?(form: number): void
+    /** Fires when a morph commits — the title begins its wipe-out and any open sheet
+     * begins its cross-fade (spec §4, §5). `fromForm` is the pose being left; `lockMs`
+     * is the committed envelope's total duration (the wipe timing scales to it). */
+    onMorphCommit?(fromForm: number, toForm: number, lockMs: number): void
+    /** Fires every morph frame — drives the title wipe-in + numeral roll (spec §4). */
+    onMorphProgress?(progress: number, toForm: number): void
+    /** Fires once on a first-visit home arrival — plays the teaching chevron (spec §9). */
+    onTeach?(): void
   }
   vibrate?: (ms: number) => void
   /** iOS DeviceOrientation permission requester (returns granted). */
@@ -146,9 +156,19 @@ export class Orchestrator {
   private readonly vibrate: (ms: number) => void
   private readonly requestTilt?: () => Promise<boolean>
   private readonly reducedMotion: boolean
+  private readonly storage: OrchestratorOptions['storage']
 
   /** The committed / destination form (advances instantly on nav — indicator = target). */
   current: number
+  /** True once the visitor has navigated at all — flips FORM 06's title from the
+   * wordmark+manifesto home reveal to "Make With Us" (spec §2). Runtime only. */
+  private _hasNavigatedAway = false
+  /** A return visitor (localStorage) gets the compressed 0.9s assembly, no teaching
+   * (spec §9). Read once at construction; the visited flag is set on first arrival. */
+  private readonly returning: boolean
+  /** Guards the constructor's baseline seat from firing onFormChange (the pre-arrival
+   * home title is set by the arrival wipe-in / main's reduced-motion path). */
+  private booted = false
   private fromAccentHex: number = ACCENTS.signature
   private toAccentHex: number = ACCENTS.signature
 
@@ -218,7 +238,9 @@ export class Orchestrator {
     this.vibrate = opts.vibrate ?? (() => {})
     this.requestTilt = opts.requestTilt
     this.reducedMotion = opts.reducedMotion ?? false
+    this.storage = opts.storage ?? null
     this.current = opts.startForm ?? 6
+    this.returning = this.storage?.getItem(STORAGE.visited) === '1'
 
     this.state = new NavState(this.current, {
       pushHistory: () => {
@@ -236,8 +258,12 @@ export class Orchestrator {
           this.ring.setOpacityState('gesture')
           this.artifact.setInkAccent(form.id === 'contact' ? ACCENTS.sealCrimson : form.accent)
           this.vibrate(NAV.hapticCommitMs)
+          // The title begins its wipe-out + any open sheet its cross-fade (spec §4,§5).
+          // `this.current` is still the pose being LEFT — nav sites set it after morphTo.
+          this.hooks?.onMorphCommit?.(this.current, targetIndex, this.choreo.lockMs)
         },
-        onProgress: (p) => {
+        onProgress: (p, targetIndex) => {
+          this.hooks?.onMorphProgress?.(p, targetIndex)
           // Outgoing→incoming hue crossfade over the middle 40% (spec §3, §4).
           const k = Math.max(0, Math.min(1, (p - NAV.hueCrossfadeStart) / NAV.hueCrossfadeWindow))
           _fromCol.set(this.fromAccentHex)
@@ -304,6 +330,13 @@ export class Orchestrator {
     this.artifact.root.add(this.hitColliders)
 
     this.seatForm(this.current)
+    this.booted = true
+  }
+
+  /** Whether the visitor has navigated at all — drives FORM 06's home-vs-"Make With
+   * Us" title framing (spec §2). Read by the title layer via the form-change hook. */
+  get hasNavigatedAway(): boolean {
+    return this._hasNavigatedAway
   }
 
   // ------------------------------------------------------------------ //
@@ -358,6 +391,10 @@ export class Orchestrator {
     this.state.hardReset(form.index)
     this.seatSpecialColliders(form.index)
     this.bench.setCurrentForm(form.index)
+    // A post-boot re-seat (runtime deep link / DEV screenshot seam) settles the title +
+    // mirror immediately; the constructor's baseline seat leaves that to the arrival
+    // wipe-in (or main's reduced-motion path), so it does not flash before the assembly.
+    if (this.booted) this.hooks?.onFormChange?.(form.index)
   }
 
   /**
@@ -366,10 +403,19 @@ export class Orchestrator {
    * early swipe re-targets like spam (via navTo), never a lockout. Cosmetic over the
    * idle baseline the constructor already seated.
    */
-  arrive(): void {
+  arrive(returning: boolean = this.returning): void {
+    // Return visits (localStorage) get the compressed 0.9s assembly, no teaching (spec §9).
+    this.markVisited()
     const sig = layoutForForm('contact')
-    this.choreo.morphTo(sig.transforms, { targetIndex: 6, direction: 1, mode: 'arrival' })
+    const arrivalDurationMs = returning ? ARRIVAL.returnAssemblyMs : FEEL.arrivalAssemblyMs
+    this.choreo.morphTo(sig.transforms, { targetIndex: 6, direction: 1, mode: 'arrival', arrivalDurationMs })
     this.current = 6
+    if (!returning && !this.reducedMotion) this.hooks?.onTeach?.()
+  }
+
+  /** Set the localStorage "visited" flag so the NEXT visit compresses (spec §9). */
+  private markVisited(): void {
+    this.storage?.setItem(STORAGE.visited, '1')
   }
 
   /**
@@ -401,6 +447,7 @@ export class Orchestrator {
    */
   navTo(target: number, modeOverride?: MorphMode): void {
     if (target === this.current && !this.choreo.isMorphing) return
+    this._hasNavigatedAway = true // FORM 06 now titles "Make With Us" on return (spec §2)
     // A nav away from a focused ORRERY satellite unfocuses it (restore the seated pose,
     // full core, orbit colliders) so the morph starts from the ORRERY baseline.
     if (this.focusedSatellite !== null) this.completeUnfocus()
@@ -519,6 +566,7 @@ export class Orchestrator {
   }
 
   private commitScrub(): void {
+    this._hasNavigatedAway = true
     this.choreo.commit()
     if (this.state.isSheetOpen) this.state.reformInSheet(this.scrubTarget)
     else this.state.navigate(this.scrubTarget)
@@ -597,6 +645,7 @@ export class Orchestrator {
       this.exitOverview()
       return
     }
+    this._hasNavigatedAway = true
     const from = this.bench.stationLocal(this.current)
     this.streamFromX = from.x
     this.streamFromY = from.y

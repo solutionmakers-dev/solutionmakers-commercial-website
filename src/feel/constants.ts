@@ -412,6 +412,53 @@ export const BENCH = {
 } as const
 
 /* ------------------------------------------------------------------ *
+ * TYPE — lower-third title system + numeral flip counter + teaching glyph
+ * (spec §2, §3, §4, §9). The title wipe/roll timing and the teach-glyph
+ * lifecycle. Layout px (font sizes, offsets) live in style.css as construction
+ * proportions; only behavioural timing/counts live here. Binding single source.
+ * ------------------------------------------------------------------ */
+export const TYPE = {
+  wipeMs: 200, //                 old title wipes out left→right in 200ms, synced to the sweep (spec §4)
+  wipeInStartProgress: 0.6, //    the new title wipes in from t=60% of the morph, finishing at part-lock (spec §4)
+  numeralFlipMs: 220, //          index-numeral flip-counter roll duration ("03 / 06")
+  chevronCycleMs: 900, //         teaching chevron rise+fade, one pulse (played twice — spec §9)
+  chevronDelayMs: 400, //         beat after the arrival lock before the chevron teaches (~t=2.3s, spec §9)
+  teachMaxCount: 2, //            teaching chevron shows at most twice ever, then never (spec §2, §9)
+} as const
+
+/* ------------------------------------------------------------------ *
+ * SHEET — bottom-sheet behaviour (spec §5, §10). The 55vh height + open/close
+ * timing live in FEEL (sheetHeightVh, sheetAnimMs); the sheet's surface/radius/
+ * padding/grab-strip/blur are construction proportions in style.css. This holds
+ * only the dismiss-guard thresholds + the cross-fade/dock timing. Binding source.
+ * ------------------------------------------------------------------ */
+export const SHEET = {
+  dismissDistancePx: 120, //      grab-strip / overscroll-past-top drag past which the sheet dismisses (spec §5)
+  dismissVelocityPxPerMs: 0.5, // release flick speed that dismisses regardless of distance (spec §5)
+  crossfadeMs: 200, //            division cross-fade in place when a morph happens while the sheet is open (spec §5)
+  inkDockMs: 420, //              the ink-drop node docking into the contact-sheet header (spec §2 diegetic dock)
+} as const
+
+/* ------------------------------------------------------------------ *
+ * ARRIVAL — the intro-as-morph paths outside the standard envelope (spec §9).
+ * The first-visit assembly duration is FEEL.arrivalAssemblyMs (1400); this holds
+ * the return-visit compression + the reduced-motion fade. Binding single source.
+ * ------------------------------------------------------------------ */
+export const ARRIVAL = {
+  returnAssemblyMs: 900, //       return-visit compressed assembly, localStorage-gated (spec §9)
+  reducedFadeMs: 400, //          prefers-reduced-motion whole-scene fade-in, no choreography (spec §9)
+} as const
+
+/* ------------------------------------------------------------------ *
+ * STORAGE — localStorage keys (spec §8, §9). Centralised so no module carries a
+ * bare key string. The invitation-count key lives in idle.ts (its own concern).
+ * ------------------------------------------------------------------ */
+export const STORAGE = {
+  visited: 'sm_v2_visited', //    set on first arrival → return visits compress the assembly (spec §9)
+  teachCount: 'sm_v2_teach', //   teaching-chevron shows-count, capped at TYPE.teachMaxCount (spec §2, §9)
+} as const
+
+/* ------------------------------------------------------------------ *
  * QUALITY — fps-sampled tiers 0/1/2 with hysteresis (spec §11)
  * Tier 2 = full quality; degrade order as tiers drop: DPR → grain → floor
  * mirror hint → bloom. Hysteresis + cooldown prevent tier flapping.

@@ -110,6 +110,10 @@ export interface MorphOptions {
   targetIndex: number
   direction?: Direction
   mode?: MorphMode
+  /** Override the arrival assembly duration (spec §9 return-visit compression). Only
+   * honoured for `mode:'arrival'`; the stagger window scales with it. Defaults to
+   * FEEL.arrivalAssemblyMs (the standard 1.4s first-visit assembly). */
+  arrivalDurationMs?: number
 }
 
 // Per-mode envelope. lock = staggerWindow + tween + settle (all overlapped inside
@@ -122,7 +126,7 @@ interface Envelope {
   lockMs: number
 }
 
-function envelopeFor(mode: MorphMode): Envelope {
+function envelopeFor(mode: MorphMode, arrivalDurationMs: number = FEEL.arrivalAssemblyMs): Envelope {
   const settleMs = FEEL.settleDurationMs
   if (mode === 'fast') {
     const tweenMs = FEEL.partTweenDurationMs * (FEEL.morphFastDurationMs / FEEL.morphDurationMs)
@@ -130,9 +134,12 @@ function envelopeFor(mode: MorphMode): Envelope {
     return { staggerWindowMs, tweenMs, settleMs, lockMs: staggerWindowMs + tweenMs + settleMs }
   }
   if (mode === 'arrival') {
-    const staggerWindowMs = CHOREO.arrivalStaggerWindowMs
-    const tweenMs = FEEL.arrivalAssemblyMs - staggerWindowMs - settleMs
-    return { staggerWindowMs, tweenMs, settleMs, lockMs: FEEL.arrivalAssemblyMs }
+    // A compressed (return-visit) assembly scales the stretched stagger window with
+    // the total duration so the tier cascade stays proportional (spec §9).
+    const ratio = arrivalDurationMs / FEEL.arrivalAssemblyMs
+    const staggerWindowMs = CHOREO.arrivalStaggerWindowMs * ratio
+    const tweenMs = arrivalDurationMs - staggerWindowMs - settleMs
+    return { staggerWindowMs, tweenMs, settleMs, lockMs: arrivalDurationMs }
   }
   // standard + wrap
   const staggerWindowMs = FEEL.staggerWindowMs
@@ -360,7 +367,7 @@ export class Choreographer {
       Choreographer.writeTRS(this.dstP, this.dstQ, this.dstS, id, target[id]!)
     }
 
-    this.env = envelopeFor(mode)
+    this.env = envelopeFor(mode, opts.arrivalDurationMs)
     this.computeDelays(direction, this.env.staggerWindowMs)
     this.computeDetentAxes()
     this.clock = 0

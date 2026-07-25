@@ -17,7 +17,7 @@
  */
 import './style.css'
 import { PerspectiveCamera, Scene } from 'three'
-import { BENCH, RENDER } from './feel/constants'
+import { ARRIVAL, BENCH, RENDER } from './feel/constants'
 import { buildArtifact } from './artifact/parts'
 import { OrbitalRing } from './artifact/ring'
 import { Bench } from './overview/bench'
@@ -26,6 +26,9 @@ import { Post } from './core/post'
 import { QualityManager } from './core/quality'
 import { clampPixelRatio, createRenderer, resizeRenderer } from './core/renderer'
 import { StudioEnvironment } from './studio/environment'
+import { TitleLayer, titleModelFor } from './ui/type'
+import { SheetLayer } from './ui/sheets'
+import { MirrorLayer } from './ui/mirror'
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement | null
 if (canvas) {
@@ -62,21 +65,49 @@ function boot(canvas: HTMLCanvasElement): void {
     typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
   const requestTilt = makeTiltRequester()
+  const storage = safeStorage()
+
+  // — DOM overlay layers (title / sheets / a11y mirror) — built BEFORE the
+  // orchestrator so its hooks can drive them (spec §2, §4, §5, §10). —
+  const title = ui ? new TitleLayer(ui, { storage, reducedMotion }) : null
+  let orchestratorRef: Orchestrator | null = null
+  const sheet = ui
+    ? new SheetLayer(ui, { onRequestClose: () => orchestratorRef?.closeSheet(), reducedMotion })
+    : null
+  const mirrorEl = document.getElementById('mirror')
+  const mirror = mirrorEl ? new MirrorLayer(mirrorEl) : null
 
   const orchestrator = new Orchestrator(
     { scene, artifact, ring, camera, env, bench },
     {
       startForm: 6,
       reducedMotion,
-      storage: safeStorage(),
+      storage,
       vibrate,
       requestTilt,
       hooks: {
-        // Sheet DOM lands in T5; for now the object framing hooks fire (camera raise
-        // is handled inside the orchestrator) and an aria-live announce is deferred.
+        onOpenSheet: (form, satelliteId) => {
+          sheet?.show(form, satelliteId)
+          title?.setHidden(true) // the lower-third title sits behind the sheet
+        },
+        onCloseSheet: () => {
+          sheet?.hide()
+          title?.setHidden(false)
+        },
+        onFormChange: (form) => {
+          title?.settle(titleModelFor(form, { hasNavigatedAway: orchestrator.hasNavigatedAway }))
+          sheet?.onFormChange(form)
+          mirror?.announceForm(form)
+        },
+        onMorphCommit: (_from, to, lockMs) => {
+          title?.beginMorph(titleModelFor(to, { hasNavigatedAway: orchestrator.hasNavigatedAway }), lockMs)
+        },
+        onMorphProgress: (p) => title?.progress(p),
+        onTeach: () => title?.teach(),
       },
     },
   )
+  orchestratorRef = orchestrator
 
   const post = new Post(renderer, scene, camera)
 
@@ -107,6 +138,16 @@ function boot(canvas: HTMLCanvasElement): void {
   // hash, a compressed arrival on a deep-linked form, or the overview — reduced motion
   // seats without choreography. main.ts no longer decides the arrival itself.
   orchestrator.attach(canvas)
+
+  // A11y baseline: announce the seated form even before any interaction (spec §5).
+  mirror?.announceForm(orchestrator.current)
+  // prefers-reduced-motion (spec §9): no assembly choreography played, so seat the
+  // title immediately (all information) and fade the whole scene in over 400ms.
+  if (reducedMotion) {
+    title?.set(titleModelFor(orchestrator.current, { hasNavigatedAway: orchestrator.hasNavigatedAway }))
+    document.documentElement.style.setProperty('--sm-fade-ms', `${ARRIVAL.reducedFadeMs}ms`)
+    document.documentElement.classList.add('sm-reduced')
+  }
 
   // ---------------------------------------------------------------- //
   // Frame loop                                                        //
@@ -139,7 +180,7 @@ function boot(canvas: HTMLCanvasElement): void {
   // ---------------------------------------------------------------- //
   function installDevSeams(): void {
     const w = window as unknown as Record<string, unknown>
-    w.__smE2E = { renderer, scene, camera, env, quality, post, artifact, ring, bench, orchestrator }
+    w.__smE2E = { renderer, scene, camera, env, quality, post, artifact, ring, bench, orchestrator, title, sheet, mirror }
 
     w.__smForm = (i: number): void => {
       orchestrator.setFrozen(false)
@@ -189,6 +230,16 @@ function boot(canvas: HTMLCanvasElement): void {
       orchestrator.seatForm(5)
       orchestrator.focusSatellite(i)
       orchestrator.settleFocus() // snap the swing to full focus for the frozen frame
+      orchestrator.setFrozen(true)
+      post.render()
+    }
+    w.__smSheet = (i: number, satelliteId?: string): void => {
+      orchestrator.setFrozen(false)
+      orchestrator.seatForm(i)
+      orchestrator.openSheet(i, satelliteId)
+      // Advance the camera sheet-raise (~320ms) to rest for the frozen frame; the DOM
+      // sheet's own CSS transition settles during the capture wait.
+      for (let k = 0; k < 40; k++) orchestrator.update(16, k * 16)
       orchestrator.setFrozen(true)
       post.render()
     }
