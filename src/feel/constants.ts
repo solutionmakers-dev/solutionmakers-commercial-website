@@ -93,6 +93,14 @@ export const RENDER = {
   toneMappingExposure: 0.75, //   range 0.68–0.82 — ACESFilmic exposure; debug "too dark" by raising fill+wall, NOT this
   maxPixelRatio: 2, //            fixed ≤2 — DPR cap (spec §11 budget)
 
+  // — Camera (product rig) — moved out of main.ts (T6; carried "camera fov/z magic
+  //   numbers into constants"). The fixed studio camera looks down the +Z axis at the
+  //   object; the framing (fov × distance) sets 1u ≈ 60% of portrait viewport height.
+  cameraFovDeg: 35, //            range 32–40 — vertical fov of the product camera
+  cameraNear: 0.1, //             near plane
+  cameraFar: 100, //              far plane (well past the wall at z=−10)
+  cameraDistanceZ: 2.8, //        range 2.5–3.2 — camera distance on +Z from the object
+
   // — UnrealBloom (spec §3) — metal must NEVER bloom; only the emissive-seam family passes —
   // Enforced STRUCTURALLY by render layers (not by threshold alone): the bloom
   // composer renders ONLY objects tagged `bloomLayer`, so no matter how bright the
@@ -104,6 +112,12 @@ export const RENDER = {
   bloomThreshold: 0.95, //        range 0.9–0.98 — luminance above which bloom applies (high = seams only)
   bloomStrength: 0.35, //         range 0.25–0.45 — bloom intensity; fix weak seams via emissiveIntensity, NOT this
   bloomRadius: 0.4, //            range 0.3–0.5 — bloom spread
+  // The combine pass ADDS the bloom texture back over the full-scene HDR render, but
+  // the emissive core already carries its own emission in that render — a factor of 1
+  // double-counts it and CORTEX/ORRERY cores read hot (carried review finding). This
+  // scales the additive bloom contribution so seams still glow without the core
+  // blowing out; the emissive-only bloom discrimination stays structural.
+  bloomCombineFactor: 0.6, //     range 0.5–0.75 — how much of the bloom texture is added back (defeats the additive double-count)
 
   // — Grain + vignette final pass (spec §3) —
   grainIntensity: 0.02, //        range 0.015–0.03 — film-grain amplitude (2%); killed on low tier
@@ -146,8 +160,11 @@ export const STUDIO = {
   seamGlowHex: 0x1e2229, //       wall/floor seam glow-line colour
   seamGlowOpacity: 0.28, //       range 0.1–0.35 — seam glow opacity (spec baseline 0.12, boosted for the ×gain/ACES pipeline)
   contactShadowHex: 0x000000, //  baked contact-shadow blob colour
-  contactShadowOpacity: 0.35, //  range 0.28–0.42 — contact-shadow darkness
-  contactShadowWidth: 0.25, //    range 0.2–0.3 — contact-shadow blob width in screen fraction
+  // Strengthened (T6 carried review finding: "barely grounds the object"). The final
+  // luminance-floor clamp (post.ts) guards the darkest-pixel audit, so a darker/wider
+  // blob still cannot push a pixel below #0A0C0E — it just seats the object convincingly.
+  contactShadowOpacity: 0.5, //   range 0.35–0.6 — contact-shadow darkness
+  contactShadowWidth: 0.34, //    range 0.28–0.4 — contact-shadow blob width in screen fraction
   floorMirrorOpacity: 0.06, //    range 0.04–0.08 — mirrored floor hint (killed on low tier)
 
   // — Layer 3: presence halo (active accent wash behind the silhouette) —
@@ -208,7 +225,7 @@ export const MATERIALS = {
     // specular streak breaks differently across vane/spar/ring/rod/node without a
     // 4th family or per-instance shaders (spec §3 "subtle variation").
     roughnessByKind: {
-      VANE: 0.33, //              hero blades — glossiest so the long streak survives
+      VANE: 0.3, //               hero blades — glossiest end of the 0.28–0.45 window so the long anisotropic streak reads (T6 specular story, §3)
       SPAR: 0.4,
       ROD: 0.38,
       RING: 0.36,
@@ -291,18 +308,32 @@ export const CHOREO = {
 export const RING = {
   tickCount: 6, //                six forms → six tick studs at 60°
   tickSpacingDeg: 60, //          360/6 — one form-step of bezel rotation
-  tiltDeg: 68, //                 torus tilt: passes BEHIND the object at top, IN FRONT at bottom (spec §6)
+  // Tilt OPENS the ellipse so the ring reads as a watch bezel AROUND the object, not
+  // two near-flat horizontal lines slicing the frame (T6 controller punch list §1). At
+  // 52° the projected vertical extent is cos(52°)≈0.62 of the horizontal — an open
+  // bezel — while sin(52°)≈0.79 of the radius still passes behind the object at top /
+  // in front at bottom (occlusion diegetic). Kept in (45,90) per the constants pin.
+  tiltDeg: 52, //                 range 48–60 — torus tilt: BEHIND at top / IN FRONT at bottom, open enough to read as a bezel (spec §6)
   reticleAngleDeg: 270, //        bezel-plane angle of the fixed reticle (near-bottom, thumb side)
-  radiusU: 0.92, //               ring radius in object units (~76% viewport width projected)
-  tubeU: 0.011, //                tube radius (~0.6% object height) — thin machined torus
+  // ~76% viewport width projected (spec §6): the portrait frame is ≈0.81u wide at the
+  // product framing, so a ⌀0.66u (r 0.33u) ring is ≈81% of it — a bezel around the
+  // object, not a band 2.3× wider than the frame (the old r 0.92 = ⌀1.84u ran off both
+  // edges as two stray lines; T6 controller punch list §1).
+  radiusU: 0.33, //               range 0.30–0.40 — ring radius in object units (~76% viewport width projected)
+  tubeU: 0.008, //                tube radius (~0.6% object height) — thin machined torus
   roughness: 0.25, //             brushed metal (spec §6)
   emissiveFloor: 0.15, //         neutral emissive floor — daylight-legible without bloom (spec §6)
-  tickBaseLengthU: 0.055, //      radial length of an inactive tick stud
+  tickBaseLengthU: 0.03, //       radial length of an inactive tick stud (scaled to the smaller bezel)
   activeTickLengthScale: 1.4, //  active tick is 1.4× length + accent emissive (spec §6)
   activeTickEmissiveIntensity: 0.9, // active tick's accent emissive intensity (below the bloom threshold — the ring never blooms)
-  tickWidthU: 0.02, //            tangential width of a tick stud
+  tickWidthU: 0.014, //           tangential width of a tick stud
   tickHintAmount: 0.12, //        subtle per-tick length variation (division-hinted studs; never text — spec §6)
   scrubMaxDeg: 12, //             ≤12° proportional rotation during a pre-tension scrub (spec §6)
+  // Arrival ring beat (spec §9): the ring is hidden through the assembly, then fades in
+  // and performs ONE calibration spin that parks the active tick at the reticle. A full
+  // turn (360°) starts and ends on the same seat — a clean "you are here" calibration.
+  calibrateMs: 600, //            one 600ms calibration spin at arrival (spec §9)
+  calibrateSpinDeg: 360, //       a full-turn calibration sweep, landing the tick at the reticle
   glowMs: 400, //                 traversed-arc glow after a morph ("you came from there", spec §6)
   glowPeakBoost: 0.9, //          accent emissive intensity of the traversed ARC segment at the glow peak (decays to 0 over glowMs; stays < family-C 2.2 so the ring never blooms)
   glowTubeScale: 1.8, //          traversed-arc tube fatness vs the torus tube, so the glowing segment reads as a band over the ring
@@ -403,8 +434,21 @@ export const BENCH = {
   gridDivisions: 9, //            measuring-grid line count across the backdrop
   backdropDimFactor: 0.5, //      background dims one stop when the bench opens (spec §7)
   fadeMs: 320, //                 bench fade-in / fade-out
-  labelOffsetU: 0.075, //         nameplate drop below its OWN station centre — kept under half the min station gap so the label reads as that form's, never the next's (T4 review R1)
+  // Nameplate drop below its OWN station centre. Raised (T6 controller punch list §4:
+  // nameplates overlapped their ghosts) so the label clears the ghost body — a ghost is
+  // ~miniScale·1u ≈ 0.3u tall (±0.15u), so a 0.19u drop seats the label just under it,
+  // still well above the next station (~0.25u further down).
+  labelOffsetU: 0.19, //          nameplate drop below its OWN station centre — clears the ghost, reads as that form's
   studLengthU: 0.05, //           the unrolled ring's per-station tick studs
+  // Station studs (the ring "unrolled into the path", spec §7). Dark, matte and small so
+  // they read as subtle station ticks — NOT the bright solid satin balls that scattered
+  // as white spheres between stations (T6 controller punch list §4). A per-station accent
+  // emissive floor tints each to its division without a specular hotspot.
+  studRadiusU: 0.012, //          station-tick stud radius (was ⌀0.05 satin — halved + matted)
+  studColorHex: 0x2b3038, //      dark-chrome stud body (matches the ghost aesthetic)
+  studMetalness: 0.4, //          low metalness → no bright specular pinpoint
+  studRoughness: 0.62, //         matte enough to kill the white specular ball
+  studEmissiveFloor: 0.5, //      subtle per-station accent emissive so the tick reads without blooming
   parallaxTiltDeg: 3.5, //        the bench gets 3–4° tilt parallax (spec §7)
   dragParallaxPerPx: 0.0016, //   overview horizontal drag → gentle bench parallax, tilt-units per px (spec §5)
   colliderRadiusU: 0.22, //       per-station ghost hit-sphere radius (≥44pt at bench framing)

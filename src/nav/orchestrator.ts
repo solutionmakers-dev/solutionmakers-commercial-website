@@ -295,6 +295,11 @@ export class Orchestrator {
           // post-lock ~t=2.3s beat, not ~0.4s into the fly-in before input arms (T5 R1).
           if (this._pendingTeach && targetIndex === 6 && !this._hasNavigatedAway) {
             this._pendingTeach = false
+            // Arrival ring beat (spec §9): the ring fades in and performs one 600ms
+            // calibration spin parking tick 6 in the reticle — hidden through the
+            // assembly, revealed here (returning visitors skip it; reduced motion never
+            // reaches here). Runs alongside the object teaching nudge + chevron.
+            this.ring.calibrate()
             this.hooks?.onTeach?.()
             this.fireTeachNudge()
           }
@@ -427,6 +432,10 @@ export class Orchestrator {
     // fired here — otherwise they play ~0.4s into the fly-in, before input even arms
     // (spec §9 puts the teaching beat at the post-lock ~t=2.3s; T5 review R1).
     this._pendingTeach = !returning && !this.reducedMotion
+    // Arrival ring beat (spec §9): hide the ring through the assembly so it can fade in
+    // + calibration-spin at the lock. A return visit keeps the ring parked (no spin);
+    // reduced motion never plays arrive() (main.ts seats + fades the scene instead).
+    if (!returning && !this.reducedMotion) this.ring.hideForArrival()
   }
 
   /** Set the localStorage "visited" flag so the NEXT visit compresses (spec §9). */
@@ -1169,9 +1178,10 @@ export class Orchestrator {
       { targetIndex: nextIdx, direction: 1 },
       FEEL.preTensionMaxProgress,
     )
-    this.ring.scrub(FEEL.preTensionMaxProgress, 1)
     this.choreo.refund(IDLE.invitationSettleMs)
-    this.ring.refund(IDLE.invitationSettleMs)
+    // The ring does NOT scrub here: §9's teaching beat is the OBJECT pre-tension + the
+    // chevron; the ring is busy with its own arrival calibration spin (fired alongside
+    // this at the lock). Moving the ring too would fight the calibration.
   }
 
   // ------------------------------------------------------------------ //

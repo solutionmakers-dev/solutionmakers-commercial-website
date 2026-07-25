@@ -172,3 +172,36 @@ describe('Title + haptic hooks fire on a real morph (spec §4)', () => {
     expect(vibrate).toHaveBeenCalledWith(20) // lock
   })
 })
+
+describe('Arrival — ring beat: hidden through assembly, calibrates in at lock (spec §9)', () => {
+  /** Build a WebGL-free orchestrator AND return its ring for opacity assertions. */
+  function build(opts: OrchestratorOptions = {}): { o: Orchestrator; ring: OrbitalRing } {
+    const scene = new Scene()
+    const artifact = buildArtifact()
+    const ring = new OrbitalRing(6)
+    const camera = new PerspectiveCamera(35, 393 / 852, 0.1, 100)
+    camera.position.set(0, 0, 2.8)
+    const env = new StudioEnvironment()
+    const bench = new Bench(null)
+    scene.add(artifact.root, ring.root, bench.root, env.root, env.lights)
+    return { o: new Orchestrator({ scene, artifact, ring, camera, env, bench }, opts), ring }
+  }
+
+  it('a first visit hides the ring during the fly-in, then fades + calibrates it back to idle', () => {
+    const storage = fakeStorage()
+    const { o, ring } = build({ storage })
+    o.arrive()
+    expect(ring.opacityValue).toBe(0) // absent while the parts assemble
+    toLock(o)
+    for (let i = 0; i < 80; i++) o.update(16, i * 16) // let the calibration spin + fade complete
+    expect(ring.opacityValue).toBeCloseTo(FEEL.ringOpacityIdle, 3)
+    expect(ring.activeForm).toBe(6) // parked on SIGNATURE at the reticle
+  })
+
+  it('a return visit keeps the ring parked + visible — no hide, no calibration spin', () => {
+    const storage = fakeStorage({ [STORAGE.visited]: '1' })
+    const { o, ring } = build({ storage })
+    o.arrive()
+    expect(ring.opacityValue).toBeCloseTo(FEEL.ringOpacityIdle, 6)
+  })
+})

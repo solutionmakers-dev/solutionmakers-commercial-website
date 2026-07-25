@@ -44,8 +44,13 @@ function boot(canvas: HTMLCanvasElement): void {
   const renderer = createRenderer(canvas)
 
   const scene = new Scene()
-  const camera = new PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.1, 100)
-  camera.position.set(0, 0, 2.8)
+  const camera = new PerspectiveCamera(
+    RENDER.cameraFovDeg,
+    window.innerWidth / window.innerHeight,
+    RENDER.cameraNear,
+    RENDER.cameraFar,
+  )
+  camera.position.set(0, 0, RENDER.cameraDistanceZ)
   camera.lookAt(0, 0, 0)
 
   const env = new StudioEnvironment()
@@ -211,8 +216,17 @@ function boot(canvas: HTMLCanvasElement): void {
       orchestrator.setFrozen(false)
       orchestrator.arrive()
       orchestrator.setFrozen(true)
-      orchestrator.choreo.update(atMs)
-      ring.update(atMs)
+      // Step in small increments so the choreographer's onLock (which fires the ring
+      // calibration beat, spec §9) lands at the right time and the ring's calibration
+      // spin + fade-in advance frame-accurately after it — one big update would seat the
+      // ring instantly and hide the beat.
+      let t = 0
+      while (t < atMs) {
+        const dt = Math.min(16, atMs - t)
+        orchestrator.choreo.update(dt)
+        ring.update(dt)
+        t += dt
+      }
       post.render()
     }
     w.__smOverview = (i: number): void => {

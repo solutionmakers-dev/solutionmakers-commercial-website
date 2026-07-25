@@ -265,9 +265,11 @@ function layoutCompass(): FormLayout {
   place(T, NODES_A[0]!, [0, 0.0, 0], qId()) // central pivot bearing (largest hub)
   place(T, NODES_A[1]!, [0, 0.44, 0], qId()) // rose hub at the crown
 
-  // Two tilted gimbal rings around the needle mid.
-  place(T, RINGS_L[0]!, [0, 0.0, 0], qEuler(28 * DEG, 0, 0))
-  place(T, RINGS_L[1]!, [0, 0.0, 0], qEuler(-18 * DEG, 0, 42 * DEG))
+  // Two tilted gimbal rings around the needle mid. Tilted well off face-on (T6 carried
+  // review finding: the large gimbal read near-face-on at bestFaceYaw) so the two rings
+  // clearly cross in 3D — a gimbal, not a flat hoop.
+  place(T, RINGS_L[0]!, [0, 0.0, 0], qEuler(56 * DEG, 22 * DEG, 0))
+  place(T, RINGS_L[1]!, [0, 0.0, 0], qEuler(-46 * DEG, -20 * DEG, 40 * DEG))
   // Inner bearing rings (medium) — the gimbal detent races, slightly tilted.
   place(T, RINGS_M[0]!, [0, 0.0, 0], qEuler(58 * DEG, 0, -20 * DEG))
   place(T, RINGS_M[1]!, [0, 0.16, 0], qAxis(1, 0, 0, 90 * DEG)) // horizontal card ring
@@ -356,7 +358,10 @@ function layoutCompass(): FormLayout {
       { partId: NODES_C[0]!.id, kind: 'blink', amount: 0.15, periodMs: 5000 },
       { partId: VANES_S[0]!.id, kind: 'rotate', axis: [0, 1, 0], amount: 3, periodMs: 9000 },
     ],
-    bestFaceYaw: 0,
+    // A slight 3/4 yaw so the gimbal rings + A-frame stand present at an angle rather than
+    // dead face-on (T6 carried review finding); rotations do not affect the position-based
+    // distinctness signature.
+    bestFaceYaw: 0.28,
     accent: ACCENTS.compass,
   }
 }
@@ -816,22 +821,33 @@ function layoutSignature(): FormLayout {
     const t = (i + 0.5) / N
     const s = sampleSPath(t)
     const ang = Math.atan2(s.ty, s.tx)
-    // chord (+X) along the tangent; normal stays +Z (facing camera); slight roll to shingle.
-    const roll = qAxis(s.tx, s.ty, 0, 12 * DEG)
+    // Machined shingling (T6 controller punch list §3b): the chord (+X) lies along the
+    // tangent, the normal stays +Z (facing camera), a small CONSISTENT roll about the
+    // tangent overlaps each blade tip-to-root, and a MONOTONIC z-step seats every blade
+    // slightly in front of the last — layered shingles, not the old alternating planes
+    // that left thorny gaps. Scaled up (0.62→0.80) so even the terminal blades overlap
+    // rather than protruding as barbs.
+    const roll = qAxis(s.tx, s.ty, 0, 8 * DEG)
     place(
       T,
       vane,
-      [s.x, s.y, 0.006 + (i % 2) * 0.004],
+      [s.x, s.y, 0.004 + i * 0.0015],
       qMul(roll, qAxis(0, 0, 1, ang)),
-      smul(baseScaleFor(vane), 0.62),
+      smul(baseScaleFor(vane), 0.8),
     )
   })
 
-  // Ring nib-collars at the two terminals, normal along the local tangent.
+  // Ring nib-collars at the two terminals. SEATED ON the stroke (T6 controller punch
+  // list §3a): the old collars sat at the geometric endpoints — large and edge-on — so
+  // the top one floated detached above the thin start of the stroke. Now they are
+  // smaller, face the camera (flat, keeping the monogram a plate silhouette), and sit at
+  // the OUTERMOST vane (t 0.03 / 0.97), hugging the stroke tip.
   const top = sampleSPath(0.0)
   const bot = sampleSPath(1.0)
-  place(T, RINGS_L[0]!, [top.x, top.y, 0], qToDir(top.tx, top.ty, 0), smul(baseScaleFor(RINGS_L[0]!), 0.5))
-  place(T, RINGS_L[1]!, [bot.x, bot.y, 0], qToDir(bot.tx, bot.ty, 0), smul(baseScaleFor(RINGS_L[1]!), 0.5))
+  const topC = sampleSPath(0.03)
+  const botC = sampleSPath(0.97)
+  place(T, RINGS_L[0]!, [topC.x, topC.y, 0.003], qId(), smul(baseScaleFor(RINGS_L[0]!), 0.32))
+  place(T, RINGS_L[1]!, [botC.x, botC.y, 0.003], qId(), smul(baseScaleFor(RINGS_L[1]!), 0.32))
   RINGS_M.forEach((ring, i) => {
     const s = sampleSPath(0.2 + i * 0.28)
     place(T, ring, [s.x, s.y, 0], qToDir(s.tx, s.ty, 0), smul(baseScaleFor(ring), 0.7))
@@ -860,16 +876,23 @@ function layoutSignature(): FormLayout {
     strut(T, spar, [s.x - s.tx * 0.05, s.y - s.ty * 0.05, -0.01], [s.x + s.tx * 0.05, s.y + s.ty * 0.05, -0.01])
   })
 
-  // Node ink-drops trailing off the tail (bottom terminal), shrinking — the 4
-  // emissive C nodes lead the trail (the pulsing ink-drop, spec §2). The trail
-  // continues PAST the terminal along the path tangent (off the tail).
-  const tailDir: Vec3 = [bot.tx, bot.ty, 0]
-  const trailNodes = [...NODES_C, ...NODES_A.slice(0, 4)]
+  // Node ink-drops trailing off the tail (bottom terminal), shrinking — the crimson
+  // ink-drop (NODES_C[0]) leads the trail (the pulsing ink-drop, spec §2). The trail
+  // DROPS DOWNWARD, curving slightly toward centre, instead of following the leftward
+  // tail tangent off the narrow frame edge and into the lower-left home-manifesto margin
+  // (T6 controller punch list §3c). NODES_C[3] is pulled onto the plinth as an engraved
+  // glint (below), so the trail is 3 emissive leads + 4 satin followers.
+  const trailDir: Vec3 = [0.22, -0.975, 0] // down + slightly toward centre (stays in the portrait frame)
+  const trailNodes = [NODES_C[0]!, NODES_C[1]!, NODES_C[2]!, ...NODES_A.slice(0, 4)]
   trailNodes.forEach((n, i) => {
-    const d = 0.04 + i * 0.045
-    const shrink = 1.3 - i * 0.12
-    place(T, n, [bot.x + tailDir[0] * d, bot.y + tailDir[1] * d - i * 0.01, 0], qId(), smul(baseScaleFor(n), Math.max(shrink, 0.5)))
+    const d = 0.035 + i * 0.03
+    const shrink = 1.3 - i * 0.14
+    place(T, n, [bot.x + trailDir[0] * d, bot.y + trailDir[1] * d, 0.004], qId(), smul(baseScaleFor(n), Math.max(shrink, 0.45)))
   })
+  // Plinth engraving glint — one emissive-seam node embedded in the nameplate reads as a
+  // subtle engraved mark (spec §2 "plinth glow on the off-beat"; neutral, never crimson,
+  // making the plinth legible as a nameplate — T6 controller punch list §3d).
+  place(T, NODES_C[3]!, [0, plinthY, 0.03], qId(), smul(baseScaleFor(NODES_C[3]!), 0.7))
   // Remaining hubs seat the vane roots along the spine.
   NODES_A.slice(4).forEach((n, i) => {
     const s = sampleSPath((i + 0.5) / 8)
@@ -890,7 +913,7 @@ function layoutSignature(): FormLayout {
     idleActions: [
       { partId: NODES_C[0]!.id, kind: 'blink', amount: 0.3, periodMs: 4000 }, // ink-drop re-sign pulse
       { partId: NODES_C[0]!.id, kind: 'breathe', amount: 0.3, periodMs: 4000 }, // ink-drop swells 1.3×
-      { partId: SPARS[0]!.id, kind: 'blink', amount: 0.1, periodMs: 4000 }, // plinth glow off-beat
+      { partId: NODES_C[3]!.id, kind: 'blink', amount: 0.15, periodMs: 4000 }, // plinth engraving glint (off-beat)
       { partId: VANES_L[0]!.id, kind: 'shift', axis: [0, 0, 1], amount: 0.006, periodMs: 8000 },
       { partId: RINGS_L[1]!.id, kind: 'rotate', axis: [0, 1, 0], amount: 2, periodMs: 10000 },
     ],

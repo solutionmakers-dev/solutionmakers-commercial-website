@@ -67,6 +67,8 @@ export class Bench {
   private readonly stations: BenchStation[] = []
   private readonly colliders: InstancedMesh
   private readonly studs: InstancedMesh
+  private readonly studMat: MeshStandardMaterial
+  private readonly studAccent: InstancedBufferAttribute
   private readonly dimOverlay: Mesh
   private readonly grid: Mesh
   private readonly ghostMat: MeshStandardMaterial
@@ -133,19 +135,34 @@ export class Bench {
       this.root.add(mesh)
     }
 
-    // — Per-station tick studs (the orbital ring "unrolled into the path", spec §7) —
-    const studGeo = new SphereGeometry(BENCH.studLengthU * 0.5, 8, 6)
-    this.studs = new InstancedMesh(
-      studGeo,
-      new MeshStandardMaterial({
-        color: STUDIO.metalSatinAlloyHex,
-        metalness: 1,
-        roughness: 0.3,
-        transparent: true,
-        opacity: 0,
-      }),
-      FORMS.length,
-    )
+    // — Per-station tick studs (the orbital ring "unrolled into the path", spec §7).
+    //   Dark, matte and small (T6 controller punch list §4): the old ⌀0.05 satin balls
+    //   caught a specular pinpoint and read as bright solid-white spheres scattered
+    //   between stations. A per-station accent emissive floor tints each stud to its
+    //   division so it still reads as that station's tick — never a hotspot. —
+    const studGeo = new SphereGeometry(BENCH.studRadiusU, 8, 6)
+    this.studAccent = new InstancedBufferAttribute(new Float32Array(FORMS.length * 3), 3)
+    this.studAccent.setUsage(DynamicDrawUsage)
+    studGeo.setAttribute('aStudAccent', this.studAccent)
+    this.studMat = new MeshStandardMaterial({
+      color: BENCH.studColorHex,
+      metalness: BENCH.studMetalness,
+      roughness: BENCH.studRoughness,
+      transparent: true,
+      opacity: 0,
+    })
+    this.studMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute vec3 aStudAccent;\nvarying vec3 vStudAccent;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvStudAccent = aStudAccent;')
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vStudAccent;')
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += vStudAccent * ${BENCH.studEmissiveFloor.toFixed(2)};`,
+        )
+    }
+    this.studs = new InstancedMesh(studGeo, this.studMat, FORMS.length)
     this.studs.name = 'benchStuds'
     this.studs.frustumCulled = false
     this.root.add(this.studs)
@@ -246,16 +263,23 @@ export class Bench {
       g.mesh.instanceMatrix.needsUpdate = true
       g.accent.needsUpdate = true
     }
-    // Station studs.
+    // Station studs — seated just under each station centre with its division accent
+    // baked into the per-instance emissive (a dim tick, not a bright ball).
     _quat.identity()
     _scl.set(1, 1, 1)
+    const sAcc = this.studAccent.array as Float32Array
     for (let f = 0; f < FORMS.length; f++) {
       const st = this.stations[f]!
-      _pos.set(st.x, st.y - BENCH.miniScale * 0.62, 0.02)
+      _pos.set(st.x, st.y - BENCH.miniScale * 0.5, 0.02)
       _m.compose(_pos, _quat, _scl)
       this.studs.setMatrixAt(f, _m)
+      const col = new Color(FORMS[f]!.accent)
+      sAcc[f * 3] = col.r
+      sAcc[f * 3 + 1] = col.g
+      sAcc[f * 3 + 2] = col.b
     }
     this.studs.instanceMatrix.needsUpdate = true
+    this.studAccent.needsUpdate = true
   }
 
   private seatColliders(): void {
@@ -409,7 +433,7 @@ export class Bench {
   private applyOpacity(): void {
     this.ghostMat.opacity = this.opacity
     this.ghostMat.depthWrite = this.opacity >= 0.99
-    ;(this.studs.material as MeshStandardMaterial).opacity = this.opacity
+    this.studMat.opacity = this.opacity
     ;(this.dimOverlay.material as MeshBasicMaterial).opacity = (1 - BENCH.backdropDimFactor) * this.opacity
     ;(this.grid.material as ShaderMaterial).uniforms.uOpacity!.value = BENCH.gridOpacity * this.opacity
   }
@@ -418,7 +442,7 @@ export class Bench {
     for (const g of this.groups) g.mesh.geometry.dispose()
     this.ghostMat.dispose()
     this.studs.geometry.dispose()
-    ;(this.studs.material as MeshStandardMaterial).dispose()
+    this.studMat.dispose()
     this.colliders.geometry.dispose()
     ;(this.colliders.material as MeshBasicMaterial).dispose()
     this.dimOverlay.geometry.dispose()

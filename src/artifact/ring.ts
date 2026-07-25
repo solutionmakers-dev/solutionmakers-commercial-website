@@ -433,6 +433,36 @@ export class OrbitalRing {
     this.opacityRampSpan = this.opacityTarget - this.opacity // fixed-duration ramp
   }
 
+  /** Arrival beat, part 1 (spec §9): hide the ring through the assembly so it can fade
+   * in AFTER the parts lock. Snaps opacity to 0 with no ramp (the frame loop may be
+   * frozen for a screenshot, so it is applied immediately). */
+  hideForArrival(): void {
+    this.opacity = 0
+    this.opacityTarget = 0
+    this.opacityRampSpan = 0
+    this.applyOpacity()
+  }
+
+  /** Arrival beat, part 2 (spec §9): fade the ring in and perform ONE calibration spin
+   * that parks the active tick at the reticle. A full-turn sweep (RING.calibrateSpinDeg)
+   * starts and ends on the seated angle, so no re-seat is needed; the same easing +
+   * detent as a morph makes it read as a machined calibration, not a slew. */
+  calibrate(): void {
+    this.bezelStartDeg = this.seatedBezelDeg + RING.calibrateSpinDeg
+    this.bezelCurrentDeg = this.bezelStartDeg
+    this.bezelTargetDeg = this.seatedBezelDeg
+    this.morphDurationMs = RING.calibrateMs
+    this.morphElapsedMs = 0
+    this.morphing = true
+    this.motionSettleMs = FEEL.settleDurationMs
+    this.fireGlowOnLock = false
+    this.opacity = 0
+    this.opacityTarget = FEEL.ringOpacityIdle
+    this.opacityRampSpan = this.opacityTarget - this.opacity
+    this.applyBezel()
+    this.applyOpacity()
+  }
+
   /** Update the accent (active-tick + sub-tick + traversed-glow hue). */
   setAccent(hex: number): void {
     this.accent.set(hex)

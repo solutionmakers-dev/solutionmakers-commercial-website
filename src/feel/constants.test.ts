@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ACCENTS, CHOREO, FEEL, IDLE, MATERIALS, QUALITY, RENDER, RING, STUDIO } from './constants'
+import { ACCENTS, BENCH, CHOREO, FEEL, IDLE, MATERIALS, QUALITY, RENDER, RING, STUDIO } from './constants'
 
 describe('FEEL constants (spec §5 table — binding values)', () => {
   // The exact design-panel values; drift here changes the machine's feel and
@@ -88,6 +88,21 @@ describe('RENDER constants (spec §3 post chain)', () => {
 
   it('reserves a bloom render layer so metal is excluded by construction (spec §3)', () => {
     expect(RENDER.bloomLayer).toBeGreaterThanOrEqual(1) // layer 0 is the default scene layer
+  })
+
+  it('scales the additive bloom combine below 1 so the emissive core does not double-count (T6 review lever)', () => {
+    // The core carries its own emission in the full-scene render; a factor of 1 would add
+    // the bloom on top and the core reads hot. Must stay in (0,1] and non-trivially < 1.
+    expect(RENDER.bloomCombineFactor).toBeGreaterThan(0)
+    expect(RENDER.bloomCombineFactor).toBeLessThan(1)
+  })
+
+  it('holds the product camera framing (spec §11 — moved out of main.ts at T6)', () => {
+    expect(RENDER.cameraFovDeg).toBeGreaterThan(0)
+    expect(RENDER.cameraFovDeg).toBeLessThan(90)
+    expect(RENDER.cameraDistanceZ).toBeGreaterThan(0)
+    expect(RENDER.cameraNear).toBeGreaterThan(0)
+    expect(RENDER.cameraFar).toBeGreaterThan(RENDER.cameraDistanceZ)
   })
 })
 
@@ -190,6 +205,27 @@ describe('RING constants (spec §6 — the orbital ring geometry + behaviour)', 
     expect(RING.subTickFormIndex).toBe(5) // ORRERY
     expect(RING.raycastLayer).toBeGreaterThanOrEqual(1)
     expect(RING.raycastLayer).not.toBe(RENDER.bloomLayer) // dedicated, distinct from bloom
+  })
+
+  it('carries the arrival calibration beat: one full-turn spin (spec §9)', () => {
+    expect(RING.calibrateMs).toBeGreaterThan(0)
+    // A full turn lands the active tick back at the reticle — a clean calibration sweep.
+    expect(RING.calibrateSpinDeg % 360).toBe(0)
+    expect(RING.calibrateSpinDeg).toBeGreaterThan(0)
+  })
+})
+
+describe('BENCH constants (spec §7 — the overview reads schematic, T6 punch list §4)', () => {
+  it('makes the station studs dark + matte so they never read as bright solid satin balls', () => {
+    expect(BENCH.studMetalness).toBeLessThan(1) // not the old full-metal satin ball
+    expect(BENCH.studRoughness).toBeGreaterThan(0.4) // matte enough to kill the specular pinpoint
+    expect(BENCH.studRadiusU).toBeGreaterThan(0)
+    expect(BENCH.studEmissiveFloor).toBeGreaterThan(0) // a subtle per-station accent, still not blooming
+  })
+
+  it('drops each nameplate clear of its own ghost body', () => {
+    // A ghost is ~miniScale·1u tall (±~0.15u); the label must drop past that half-height.
+    expect(BENCH.labelOffsetU).toBeGreaterThan(BENCH.miniScale * 0.5)
   })
 })
 

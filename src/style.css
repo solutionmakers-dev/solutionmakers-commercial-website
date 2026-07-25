@@ -117,11 +117,24 @@ body {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 34vh;
+  height: 46vh;
   pointer-events: none;
   opacity: 0;
   transition: opacity 300ms ease;
-  background: linear-gradient(to top, rgba(11, 13, 16, 0.62), rgba(11, 13, 16, 0) 72%);
+  /* Taller + stronger than before (T6 controller punch list §2: the home manifesto
+     collided with a bright monogram/bloom zone and read faint). Every stop uses
+     rgb(11,13,16), which is ≥ the #0A0C0E luminance floor, so the DOM composite over the
+     already-floor-clamped canvas can never dip below floor — a convex combination of two
+     ≥floor values stays ≥floor (unlike a dark text-shadow, the T4/T5 lesson). The peak
+     sits at the manifesto band (~30–40% up) so the copy reads without veiling the whole
+     object. */
+  background: linear-gradient(
+    to top,
+    rgba(11, 13, 16, 0.6) 0%,
+    rgba(11, 13, 16, 0.8) 34%,
+    rgba(11, 13, 16, 0.52) 62%,
+    rgba(11, 13, 16, 0) 100%
+  );
 }
 .sm-title-layer.is-home .sm-title-scrim {
   opacity: 1;

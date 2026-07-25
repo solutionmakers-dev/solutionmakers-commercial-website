@@ -51,7 +51,7 @@ const COMBINE_SHADER = {
   uniforms: {
     baseTexture: { value: null },
     uBloom: { value: null },
-    uBloomFactor: { value: 1 },
+    uBloomFactor: { value: RENDER.bloomCombineFactor },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -218,7 +218,10 @@ export class Post {
   /** Quality tier: bloom on/off (the combine zeroes its contribution when off). */
   setBloomEnabled(enabled: boolean): void {
     this.bloomEnabled = enabled
-    this.combinePass.uniforms.uBloomFactor!.value = enabled ? 1 : 0
+    // Scale by the combine factor (not 1): the emissive core already carries its own
+    // emission in the full-scene render, so adding the full bloom on top double-counts
+    // it and the core reads hot (carried review finding). Off tiers zero it entirely.
+    this.combinePass.uniforms.uBloomFactor!.value = enabled ? RENDER.bloomCombineFactor : 0
   }
 
   /** Quality tier: grain on/off (the floor clamp + vignette always stay on). */

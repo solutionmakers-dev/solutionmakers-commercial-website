@@ -288,6 +288,33 @@ describe('OrbitalRing — opacity states (spec §6)', () => {
   })
 })
 
+describe('OrbitalRing — arrival calibration beat (spec §9)', () => {
+  it('hideForArrival drops opacity to 0 immediately (the ring is absent during the assembly)', () => {
+    const ring = new OrbitalRing(6)
+    expect(ring.opacityValue).toBeCloseTo(FEEL.ringOpacityIdle, 6)
+    ring.hideForArrival()
+    expect(ring.opacityValue).toBe(0)
+    ring.dispose()
+  })
+
+  it('calibrate fades the ring in and spins one full turn, parking the active tick back at the reticle', () => {
+    const ring = new OrbitalRing(6)
+    ring.hideForArrival()
+    const seated = ring.bezelCurrentDeg // seat angle for form 6
+    ring.calibrate()
+    // Starts a full spin off the seat (RING.calibrateSpinDeg) and hidden (opacity 0).
+    expect(ring.bezelCurrentDeg).toBeCloseTo(seated + RING.calibrateSpinDeg, 4)
+    expect(ring.opacityValue).toBe(0)
+    // After the calibration window it has landed exactly back on the seated angle and
+    // faded up to the idle opacity.
+    run(ring, RING.calibrateMs + FEEL.settleDurationMs + 32)
+    expect(ring.bezelCurrentDeg).toBeCloseTo(seated, 3)
+    expect(ring.opacityValue).toBeCloseTo(FEEL.ringOpacityIdle, 4)
+    expect(ring.activeForm).toBe(6)
+    ring.dispose()
+  })
+})
+
 describe('OrbitalRing — invitation nudge + detent-free refund (spec §8, §4)', () => {
   it('nudge rotates the bezel off the seated angle by the requested degrees', () => {
     const ring = new OrbitalRing(1)
